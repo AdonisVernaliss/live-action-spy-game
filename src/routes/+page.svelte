@@ -10,10 +10,13 @@
   import type { Color } from "$lib/types";
   import { language, localizeServerMessage, t } from "$lib/i18n";
 
+  type GameDifficulty = "easy" | "normal" | "hard";
+
   let deviceSupported = false;
 
   let playerName = "";
   let hostParticipates = false;
+  let difficulty: GameDifficulty = "easy";
   let error = "";
   let socket: Socket;
   let restoringSession = false;
@@ -23,9 +26,16 @@
       socket.emit("createLobby", {
         name: playerName.trim(),
         hostParticipates,
+        difficulty,
       });
     } else {
       error = "Введите ник";
+    }
+  }
+
+  function setDifficulty(level: string) {
+    if (level === "easy" || level === "normal" || level === "hard") {
+      difficulty = level;
     }
   }
 
@@ -249,6 +259,28 @@
             </label>
           </fieldset>
 
+          <fieldset class="difficulty-selector">
+            <legend>{$t("start.difficulty.legend")}</legend>
+            {#each ["easy", "normal", "hard"] as level}
+              <label class:active={difficulty === level}>
+                <input
+                  type="radio"
+                  name="game-difficulty"
+                  value={level}
+                  checked={difficulty === level}
+                  on:change={() => setDifficulty(level)}
+                />
+                <span>
+                  <strong>{$t(`start.difficulty.${level}`)}</strong>
+                  <small>{$t(`start.difficulty.${level}Text`)}</small>
+                </span>
+                {#if level === "easy"}
+                  <em>{$t("start.mode.recommended")}</em>
+                {/if}
+              </label>
+            {/each}
+          </fieldset>
+
           <p class:invisible={error === ""} class="error-text">
             {localizeServerMessage(error, $language)}&nbsp;
           </p>
@@ -353,7 +385,8 @@
     margin-top: 8px;
   }
 
-  .host-mode-selector {
+  .host-mode-selector,
+  .difficulty-selector {
     width: 100%;
     margin: 20px 0 0;
     padding: 0;
@@ -363,7 +396,8 @@
     text-align: left;
   }
 
-  .host-mode-selector legend {
+  .host-mode-selector legend,
+  .difficulty-selector legend {
     width: 100%;
     margin-bottom: 9px;
     color: rgba(255, 255, 255, 0.58);
@@ -373,7 +407,8 @@
     text-transform: uppercase;
   }
 
-  .host-mode-selector label {
+  .host-mode-selector label,
+  .difficulty-selector label {
     min-width: 0;
     padding: 12px;
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -386,36 +421,42 @@
     cursor: pointer;
   }
 
-  .host-mode-selector label.active {
+  .host-mode-selector label.active,
+  .difficulty-selector label.active {
     border-color: rgba(74, 222, 128, 0.5);
     background: rgba(34, 197, 94, 0.12);
   }
 
-  .host-mode-selector input {
+  .host-mode-selector input,
+  .difficulty-selector input {
     width: 18px;
     height: 18px;
     margin: 0;
     accent-color: #4ade80;
   }
 
-  .host-mode-selector span {
+  .host-mode-selector span,
+  .difficulty-selector span {
     min-width: 0;
     display: grid;
     gap: 3px;
   }
 
-  .host-mode-selector strong {
+  .host-mode-selector strong,
+  .difficulty-selector strong {
     color: white;
     font-size: 13px;
   }
 
-  .host-mode-selector small {
+  .host-mode-selector small,
+  .difficulty-selector small {
     color: rgba(255, 255, 255, 0.58);
     font-size: 11px;
     line-height: 1.35;
   }
 
-  .host-mode-selector em {
+  .host-mode-selector em,
+  .difficulty-selector em {
     padding: 4px 6px;
     border-radius: 999px;
     background: rgba(74, 222, 128, 0.16);
@@ -467,11 +508,13 @@
   }
 
   @media (max-width: 380px) {
-    .host-mode-selector label {
+    .host-mode-selector label,
+    .difficulty-selector label {
       grid-template-columns: auto minmax(0, 1fr);
     }
 
-    .host-mode-selector em {
+    .host-mode-selector em,
+    .difficulty-selector em {
       grid-column: 2;
       justify-self: start;
     }

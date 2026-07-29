@@ -54,6 +54,7 @@ The repository is named `live-action-spy-game`; the public game title remains **
 - English and Russian interfaces with instant language switching.
 - Unicode player names, including Cyrillic and Latin characters.
 - Two host modes: dedicated host or host who also participates.
+- Three match difficulties: Easy by default, Normal, and Hard, with coordinated minigame tolerances, round counts, penalties, and agent cooldowns.
 - Editable venue templates with a ready-to-use ten-location starting layout.
 - Fifteen configurable physical activity points plus an optional secret-task point.
 - Ten interactive minigames with a separate host-side test launcher.
@@ -600,7 +601,7 @@ Protocol 150 is in **active development** and is suitable for controlled rehears
 Current focus:
 
 - multi-device responsive verification;
-- balancing minigame difficulty and match pacing;
+- validating the Easy, Normal, and Hard balance in real multi-device sessions;
 - physical NFC and printed QR validation;
 - stronger venue preparation tools;
 - real-session photography and a short gameplay demo;

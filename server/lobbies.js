@@ -1,14 +1,9 @@
 import { nanoid } from "nanoid";
 import {
   ACTIVE_EFFECTS_BASE,
+  GAME_DIFFICULTY_SETTINGS,
   EMERGENCY_MEETINGS_PER_PLAYER,
-  FIREWALL_COOLDOWN,
-  FIREWALL_FIX_TIME,
-  HACKED_SECS,
-  HACK_COOLDOWN,
-  KILL_COOLDOWN_SECS,
   MAX_PLAYERS,
-  MEETING_BUTTON_CD,
   MEETING_TIME,
   NFC_ACTIVITIES,
   NFC_ACTIVITY_TAGS,
@@ -16,7 +11,6 @@ import {
   PLAYER_SYNC_REQUEST_TIMEOUT_MS,
   PLAYER_COLORS,
   ROLE_DISPLAY_SECS,
-  SABO_COOLDOWN_SECS,
   SILENT_KILL_HOLD_MAX_MS,
   SILENT_KILL_HOLD_MS,
   TASKS,
@@ -26,12 +20,11 @@ import {
   TEST_MODE_MIN_PLAYERS,
   TEST_MODE_TIMERS,
   VOTE_RESULT_DISPLAY_SECS,
-  VIRUS_SCAN_FAILED_PUNISH_SECS,
-  VIRUS_SCAN_COOLDOWN,
   VIRUS_SCAN_PREPARE_SECS,
   VIRUS_SCAN_RESULT_GRACE_MS,
   VIRUS_SCAN_TIME,
   WIRETAP_CHECKPOINTS,
+  normalizeGameDifficulty,
 } from "./consts.js";
 import { io } from "./socketio.js";
 import { Player, randomPlayerColor } from "./player.js";
@@ -52,6 +45,7 @@ export class Lobby {
     players,
     creator,
     status,
+    difficulty = "easy",
     pause = null,
     lastImpostorColors = [],
   }) {
@@ -59,6 +53,7 @@ export class Lobby {
     this.players = players;
     this.creator = creator;
     this.status = status;
+    this.difficulty = normalizeGameDifficulty(difficulty);
     this.taskProgression = { real: 0, displayed: 0 };
     this.tasksToWin = 34;
     this.singleTaskProgressionAmount = TASK_PROGRESSION_VICTORY_AMOUNT / this.tasksToWin;
@@ -87,6 +82,10 @@ export class Lobby {
       Array.isArray(lastImpostorColors) ? lastImpostorColors : []
     );
     this._destroyed = false;
+  }
+
+  #difficultySetting(name) {
+    return GAME_DIFFICULTY_SETTINGS[this.difficulty][name];
   }
 
   // Emit the current lobby status to all players in the lobby
@@ -565,7 +564,7 @@ export class Lobby {
 
     killer.role.killCooldown = this.testMode.enabled
       ? TEST_MODE_TIMERS.killCooldown
-      : KILL_COOLDOWN_SECS;
+      : this.#difficultySetting("killCooldown");
     this.synchronize();
 
     return [true];
@@ -1223,7 +1222,7 @@ export class Lobby {
       return [false, "Наказание вирусной проверки неприменимо"];
     }
 
-    player.lockTasks(VIRUS_SCAN_FAILED_PUNISH_SECS);
+    player.lockTasks(this.#difficultySetting("virusPenalty"));
     this._virusScanTargets.delete(playerColor);
     this.recordEvent(
       "virus_penalty",
@@ -1282,7 +1281,7 @@ export class Lobby {
       if (player == null || player.status !== "alive" || player.role.name !== "crew") {
         continue;
       }
-      player.lockTasks(VIRUS_SCAN_FAILED_PUNISH_SECS);
+      player.lockTasks(this.#difficultySetting("virusPenalty"));
       this.recordEvent(
         "virus_penalty",
         `${player.name} не завершил вирусную проверку`
@@ -1443,7 +1442,7 @@ export class Lobby {
 
     impostor.role.sabotageCooldown = this.testMode.enabled
       ? TEST_MODE_TIMERS.sabotageCooldown
-      : VIRUS_SCAN_COOLDOWN;
+      : this.#difficultySetting("virusCooldown");
 
     const now = Date.now();
     this._virusScanTargets = new Set(targets);
@@ -1539,12 +1538,12 @@ export class Lobby {
       },
       countDown: this.testMode.enabled
         ? TEST_MODE_TIMERS.firewall
-        : FIREWALL_FIX_TIME,
+        : this.#difficultySetting("firewallTime"),
     };
 
     impostor.role.sabotageCooldown = this.testMode.enabled
       ? TEST_MODE_TIMERS.sabotageCooldown
-      : FIREWALL_COOLDOWN;
+      : this.#difficultySetting("firewallCooldown");
     this.recordEvent(
       "sabotage",
       `Взлом защиты запущен игроком ${impostor.name}`
@@ -1570,14 +1569,14 @@ export class Lobby {
 
     const countDown = this.testMode.enabled
       ? TEST_MODE_TIMERS.hack
-      : HACKED_SECS;
+      : this.#difficultySetting("hackTime");
     this.activeEffects.hacked = {
       affectedPlayers: [targetColor],
       countDown,
     };
     impostor.role.sabotageCooldown = this.testMode.enabled
       ? TEST_MODE_TIMERS.sabotageCooldown
-      : HACK_COOLDOWN;
+      : this.#difficultySetting("hackCooldown");
     this.recordEvent(
       "sabotage",
       `${target.name} взломан игроком ${impostor.name} на ${countDown} сек.`
@@ -1709,7 +1708,7 @@ export class Lobby {
       state: "started",
       countDown: this.testMode.enabled
         ? TEST_MODE_TIMERS.meetingButton
-        : MEETING_BUTTON_CD,
+        : this.#difficultySetting("meetingButtonCooldown"),
     };
     this.#setImpostorCooldowns();
     this.synchronize();
@@ -2353,10 +2352,10 @@ export class Lobby {
       name: "impostor",
       killCooldown: this.testMode.enabled
         ? TEST_MODE_TIMERS.killCooldown
-        : KILL_COOLDOWN_SECS,
+        : this.#difficultySetting("killCooldown"),
       sabotageCooldown: this.testMode.enabled
         ? TEST_MODE_TIMERS.sabotageCooldown
-        : SABO_COOLDOWN_SECS,
+        : this.#difficultySetting("sabotageCooldown"),
     };
   }
 
@@ -2378,10 +2377,10 @@ export class Lobby {
       for (const player of impostors) {
         player.role.killCooldown = this.testMode.enabled
           ? TEST_MODE_TIMERS.killCooldown
-          : KILL_COOLDOWN_SECS;
+          : this.#difficultySetting("killCooldown");
         player.role.sabotageCooldown = this.testMode.enabled
           ? TEST_MODE_TIMERS.sabotageCooldown
-          : SABO_COOLDOWN_SECS;
+          : this.#difficultySetting("sabotageCooldown");
       }
     }
 
@@ -2571,7 +2570,10 @@ export class Lobby {
 }
 
 // Create lobby, return {lobby: lobby object, player: player object }
-export function createLobby(creatorName, { hostParticipates = true } = {}) {
+export function createLobby(
+  creatorName,
+  { hostParticipates = true, difficulty = "easy" } = {}
+) {
   const player = new Player({
     name: creatorName,
     status: "alive",
@@ -2583,6 +2585,7 @@ export function createLobby(creatorName, { hostParticipates = true } = {}) {
     id: lobbyId,
     players: { [player.color]: player },
     creator: creatorName,
+    difficulty,
     status: { state: "settingRooms", readyPlayers: {} },
   });
   lobby.recordEvent(
@@ -2727,6 +2730,7 @@ function restorePersistedLobbies() {
         players,
         creator: stored.creator,
         status: stored.status,
+        difficulty: stored.difficulty,
         pause: stored.pause,
         lastImpostorColors: stored.lastImpostorColors,
       });

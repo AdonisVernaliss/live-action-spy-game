@@ -2,6 +2,7 @@ import type { NFC_ACTIVITIES } from "./consts";
 
 export type Lobby = {
   id: string;
+  difficulty: "easy" | "normal" | "hard";
   players: { [K in Color]: Player };
   creator: string;
   status:

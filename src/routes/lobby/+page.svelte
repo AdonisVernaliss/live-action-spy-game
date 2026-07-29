@@ -243,6 +243,9 @@
             <div>
               <p class="eyebrow">{$t("lobby.eyebrow")}</p>
               <h1>{$t("lobby.waitingRoom")}</h1>
+              <span class="difficulty-badge">
+                {$t(`start.difficulty.${$lobbyStore.difficulty}`)}
+              </span>
             </div>
 
             <div class="counter-card">
@@ -728,6 +731,21 @@
     font-size: 24px;
     line-height: 1.05;
     font-weight: 900;
+  }
+
+  .difficulty-badge {
+    width: max-content;
+    margin-top: 7px;
+    padding: 4px 8px;
+    display: block;
+    border: 1px solid rgba(134, 239, 172, 0.28);
+    border-radius: 999px;
+    background: rgba(34, 197, 94, 0.1);
+    color: #86efac;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 
   .counter-card {

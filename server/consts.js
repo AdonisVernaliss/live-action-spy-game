@@ -218,6 +218,52 @@ export const FIREWALL_FIX_TIME = 120;
 export const FIREWALL_COOLDOWN = 60;
 export const FIREWALL_REPAIR_HOLD_MS = 10_000;
 
+export const GAME_DIFFICULTIES = Object.freeze(["easy", "normal", "hard"]);
+export const DEFAULT_GAME_DIFFICULTY = "easy";
+
+export function normalizeGameDifficulty(value) {
+  return GAME_DIFFICULTIES.includes(value) ? value : DEFAULT_GAME_DIFFICULTY;
+}
+
+// Easy keeps the established live-game timings. Normal and hard progressively
+// shorten agent cooldowns and lengthen crew penalties while the client makes
+// the minigames more demanding.
+export const GAME_DIFFICULTY_SETTINGS = Object.freeze({
+  easy: Object.freeze({
+    killCooldown: KILL_COOLDOWN_SECS,
+    sabotageCooldown: SABO_COOLDOWN_SECS,
+    meetingButtonCooldown: MEETING_BUTTON_CD,
+    virusPenalty: VIRUS_SCAN_FAILED_PUNISH_SECS,
+    virusCooldown: VIRUS_SCAN_COOLDOWN,
+    firewallTime: FIREWALL_FIX_TIME,
+    firewallCooldown: FIREWALL_COOLDOWN,
+    hackTime: HACKED_SECS,
+    hackCooldown: HACK_COOLDOWN,
+  }),
+  normal: Object.freeze({
+    killCooldown: 50,
+    sabotageCooldown: 40,
+    meetingButtonCooldown: 22,
+    virusPenalty: 30,
+    virusCooldown: 27,
+    firewallTime: 110,
+    firewallCooldown: 55,
+    hackTime: 22,
+    hackCooldown: 32,
+  }),
+  hard: Object.freeze({
+    killCooldown: 45,
+    sabotageCooldown: 35,
+    meetingButtonCooldown: 25,
+    virusPenalty: 35,
+    virusCooldown: 24,
+    firewallTime: 100,
+    firewallCooldown: 50,
+    hackTime: 25,
+    hackCooldown: 28,
+  }),
+});
+
 // Fast, explicit timings used only for lobbies where the host enabled test mode.
 // Keeping them server-side prevents a browser from shortening a real match.
 export const TEST_MODE_MIN_PLAYERS = 2;

@@ -72,7 +72,7 @@ io.on("connection", (client) => {
   }
 
   client.on("createLobby", (payload = {}) => {
-    const { name, hostParticipates } = objectPayload(payload);
+    const { name, hostParticipates, difficulty } = objectPayload(payload);
     const normalizedName = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : name;
     const [nameValid, error] = playerNameValid(normalizedName);
 
@@ -84,6 +84,7 @@ io.on("connection", (client) => {
     const { lobby, player } = createLobby(normalizedName, {
       // Old/stale clients that omit the flag keep the previous behaviour.
       hostParticipates: hostParticipates !== false,
+      difficulty,
     });
 
     attachPlayerToSocket(lobby, player);
