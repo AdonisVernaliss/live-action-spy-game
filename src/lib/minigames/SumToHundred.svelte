@@ -1,10 +1,12 @@
 <script lang="ts">
   import { gotoReplace } from "$lib/util";
   import { language } from "$lib/i18n";
-  import { SUM_ROUND_PATTERN } from "$lib/minigames/sumLogic.js";
+  import { getSumRoundPattern } from "$lib/minigames/sumLogic.js";
   import { onDestroy } from "svelte";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
 
-  const ROUND_PATTERN = SUM_ROUND_PATTERN;
+  const ROUND_PATTERN = getSumRoundPattern(get(lobbyStore)?.difficulty);
   const BOARD_SIZE = 15;
 
   let numbers: number[] = [];

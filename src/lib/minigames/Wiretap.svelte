@@ -2,8 +2,6 @@
   import { gotoReplace } from "$lib/util";
   import { language } from "$lib/i18n";
   import {
-    WIRETAP_HOLD_SECONDS,
-    WIRETAP_ROUNDS,
     driftWiretapTarget,
     getWiretapStation,
     isWiretapJammed,
@@ -13,6 +11,13 @@
     wiretapSignalQuality,
   } from "$lib/minigames/wiretapLogic.js";
   import { onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
+
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).wiretap;
+  const TOTAL_ROUNDS: number = settings.rounds;
+  const HOLD_SECONDS: number = settings.holdSeconds;
 
   let round = 1;
   let controls: [number, number] = [50, 50];
@@ -35,7 +40,7 @@
   $: station = getWiretapStation(stationTag);
   $: jammed = isWiretapJammed(station, tickCount);
   $: targetVisible = !jammed && isWiretapTargetVisible(station, tickCount);
-  $: aligned = isWiretapLocked(controls, target, station, jammed);
+  $: aligned = isWiretapLocked(controls, target, station, jammed, settings);
   $: locked = captureArmed && aligned && !jammed;
   $: signal = wiretapSignalQuality(controls, target);
   $: displayedSignal = jammed
@@ -80,17 +85,17 @@
 
     if (locked) {
       holdProgress = Math.min(
-        WIRETAP_HOLD_SECONDS,
+        HOLD_SECONDS,
         holdProgress + 0.1
       );
-      if (holdProgress >= WIRETAP_HOLD_SECONDS) completeRound();
+      if (holdProgress >= HOLD_SECONDS) completeRound();
     } else {
       holdProgress = Math.max(0, holdProgress - (jammed ? 0.18 : 0.28));
     }
   }
 
   function completeRound() {
-    if (round >= WIRETAP_ROUNDS) {
+    if (round >= TOTAL_ROUNDS) {
       active = false;
       finished = true;
       cleanup();
@@ -145,7 +150,7 @@
     </header>
 
     <div class="mission-row">
-      <span>{bi("Пакет", "Burst")} <strong>{round}/{WIRETAP_ROUNDS}</strong></span>
+      <span>{bi("Пакет", "Burst")} <strong>{round}/{TOTAL_ROUNDS}</strong></span>
       <span>{station === 1
         ? bi("стабильная цель", "steady target")
         : station === 2
@@ -225,9 +230,9 @@
               : captureArmed
                 ? bi("Захват теряет сигнал — выровняйте оси", "Capture is losing signal — realign both axes")
                 : bi("Совместите перекрестие с импульсом", "Align the crosshair with the pulse")}</span>
-        <strong>{holdProgress.toFixed(1)} / {WIRETAP_HOLD_SECONDS.toFixed(1)}s</strong>
+        <strong>{holdProgress.toFixed(1)} / {HOLD_SECONDS.toFixed(1)}s</strong>
       </div>
-      <progress value={holdProgress} max={WIRETAP_HOLD_SECONDS}></progress>
+      <progress value={holdProgress} max={HOLD_SECONDS}></progress>
     </div>
 
     <button

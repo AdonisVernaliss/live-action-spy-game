@@ -4,6 +4,9 @@
   import { gotoReplace } from "$lib/util";
   import { language } from "$lib/i18n";
   import { onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
   type Evidence = {
     id: number;
@@ -12,10 +15,14 @@
     offsetY: number;
   };
 
-  const ROUND_COUNT = 7;
-  const GAME_TIME = 55;
-  const MAX_MISTAKES = 3;
-  const REVEAL_TIME = 1700;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).deleteEvidence;
+  const ROUND_COUNT: number = settings.rounds;
+  const GAME_TIME: number = settings.time;
+  const MAX_MISTAKES: number = settings.maxMistakes;
+  const REVEAL_TIME: number = settings.revealTime;
+  const EVIDENCE_COUNT: number = settings.evidenceCount;
+  const REPLAY_PENALTY: number = settings.replayPenalty;
+  const MISTAKE_PENALTY: number = settings.mistakePenalty;
   const HEX = "0123456789ABCDEF";
 
   let evidence: Evidence[] = [];
@@ -108,7 +115,7 @@
     targetSignature = randomSignature();
     const signatures = new Set([targetSignature]);
     let mutation = 0;
-    while (signatures.size < 4) {
+    while (signatures.size < EVIDENCE_COUNT) {
       signatures.add(mutateSignature(targetSignature, mutation));
       mutation += 1;
     }
@@ -125,12 +132,17 @@
     feedback = bi("Запомните контрольную сигнатуру", "Memorize the target signature");
   }
 
+  function formatSeconds(value: number) {
+    const text = Number.isInteger(value) ? String(value) : value.toFixed(1);
+    return $language === "ru" ? text.replace(".", ",") : text;
+  }
+
   function revealAgain() {
     if (!active || revealing) return;
-    deadline -= 2000;
+    deadline -= REPLAY_PENALTY * 1000;
     now = Date.now();
     revealUntil = now + 1100;
-    feedback = bi("Повторный просмотр: −2 секунды", "Replay costs 2 seconds");
+    feedback = bi(`Повторный просмотр: −${formatSeconds(REPLAY_PENALTY)} сек.`, `Replay costs ${formatSeconds(REPLAY_PENALTY)}s`);
   }
 
   function onStart(event: PointerEvent, id: number) {
@@ -194,8 +206,8 @@
 
     if (selected.signature !== targetSignature) {
       mistakes += 1;
-      deadline -= 3500;
-      feedback = bi("Неверная сигнатура: −3,5 секунды", "Wrong signature: −3.5 seconds");
+      deadline -= MISTAKE_PENALTY * 1000;
+      feedback = bi(`Неверная сигнатура: −${formatSeconds(MISTAKE_PENALTY)} сек.`, `Wrong signature: −${formatSeconds(MISTAKE_PENALTY)}s`);
       resetPosition(id);
       now = Date.now();
       revealUntil = now + 700;
@@ -257,11 +269,11 @@
       <small>{revealing ? bi("ЗАПОМНИТЕ СИГНАТУРУ", "MEMORIZE SIGNATURE") : bi("СИГНАТУРА СКРЫТА", "SIGNATURE HIDDEN")}</small>
       <code>{revealing ? targetSignature : "••-••-••"}</code>
       <button type="button" disabled={revealing} on:click={revealAgain}>
-        {bi("Показать снова −2с", "Reveal again −2s")}
+        {bi(`Показать снова −${formatSeconds(REPLAY_PENALTY)}с`, `Reveal again −${formatSeconds(REPLAY_PENALTY)}s`)}
       </button>
     </div>
 
-    <div class="file-grid" class:locked={revealing}>
+    <div class="file-grid" class:locked={revealing} style={`--evidence-count:${EVIDENCE_COUNT}`}>
       {#each evidence as item (item.id)}
         <button
           type="button"
@@ -436,7 +448,7 @@
     position: relative;
     margin: 9px 0;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--evidence-count), minmax(0, 1fr));
     gap: 7px;
   }
 

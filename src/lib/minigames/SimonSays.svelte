@@ -2,19 +2,23 @@
   import { gotoReplace } from "$lib/util";
   import { language } from "$lib/i18n";
   import { onDestroy } from "svelte";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
   type Phase = "idle" | "showing" | "input" | "failed" | "won";
 
   const CELL_COUNT = 12;
-  const TOTAL_ROUNDS = 6;
-  const MAX_STRIKES = 3;
-  const GAME_TIME = 72;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).simon;
+  const TOTAL_ROUNDS = settings.patternLengths.length;
+  const MAX_STRIKES = settings.strikes;
+  const GAME_TIME: number = settings.time;
 
   let pattern: number[] = [];
   let round = 0;
   let inputIndex = 0;
   let strikes = 0;
-  let timeLeft = GAME_TIME;
+  let timeLeft: number = GAME_TIME;
   let deadline = 0;
   let phase: Phase = "idle";
   let litCell = -1;
@@ -28,7 +32,7 @@
   let bi = (ru: string, _en: string) => ru;
   $: bi = (ru: string, en: string) => ($language === "en" ? en : ru);
   const patternLengthForRound = (targetRound: number) =>
-    Math.max(3, targetRound + 2);
+    settings.patternLengths[Math.max(0, targetRound - 1)] ?? settings.patternLengths.at(-1) ?? 3;
   $: expectedLength = patternLengthForRound(round);
 
   onDestroy(cleanup);

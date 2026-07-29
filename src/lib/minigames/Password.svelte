@@ -1,12 +1,18 @@
 <script lang="ts">
   import { gotoReplace } from "$lib/util";
   import { language } from "$lib/i18n";
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
   let bi = (ru: string, _en: string) => ru;
   $: bi = (ru: string, en: string) => ($language === "en" ? en : ru);
 
-  const PASSWORD_LENGTH = 5;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).password;
+  const PASSWORD_LENGTH: number = settings.length;
+  const MAX_ATTEMPTS: number = settings.maxAttempts;
+  const GAME_TIME: number = settings.time;
   const emptyscreen = Array(PASSWORD_LENGTH).fill("_");
 
   let numericalinput = Array(PASSWORD_LENGTH).fill(0);
@@ -35,6 +41,9 @@
 
   let current = 0;
   let waiting = false;
+  let timeLeft: number = GAME_TIME;
+  let failed = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
   function schedule(callback: () => void, delay: number) {
@@ -46,12 +55,18 @@
   }
 
   function gewonnen() {
+    if (timer != null) clearInterval(timer);
+    timer = null;
+    waiting = true;
     schedule(() => {
       gotoReplace("/minigamedone");
     }, 300);
   }
 
   function resetGame() {
+    if (timer != null) clearInterval(timer);
+    for (const pendingTimer of pendingTimers) clearTimeout(pendingTimer);
+    pendingTimers.clear();
     resetSequence();
 
     inputhistory = [];
@@ -61,10 +76,23 @@
     historylength = 0;
     current = 0;
     waiting = false;
+    timeLeft = GAME_TIME;
+    failed = false;
 
     numericalinput = Array(PASSWORD_LENGTH).fill(0);
     right = Array(PASSWORD_LENGTH).fill(false);
     almost = Array(PASSWORD_LENGTH).fill(false);
+    timer = setInterval(() => {
+      timeLeft -= 1;
+      if (timeLeft <= 0) failGame();
+    }, 1000);
+  }
+
+  function failGame() {
+    if (timer != null) clearInterval(timer);
+    timer = null;
+    waiting = true;
+    failed = true;
   }
 
   function resetSequence() {
@@ -138,13 +166,17 @@
     almost = nextAlmost;
 
     if (success) {
+      resetInput();
       gewonnen();
+      return;
     }
 
     resetInput();
+    if (historylength >= MAX_ATTEMPTS) failGame();
   }
 
   function clickbutton(index: number) {
+    if (failed) return;
     if (waiting) {
       resetInput();
     }
@@ -180,16 +212,21 @@
     }
   }
 
-  resetGame();
+  onMount(resetGame);
 
   onDestroy(() => {
+    if (timer != null) clearInterval(timer);
     for (const timer of pendingTimers) clearTimeout(timer);
     pendingTimers.clear();
   });
 </script>
 
 <main class="password-page">
-  <div class="password-card">
+  <div class="password-card" style={`--password-length:${PASSWORD_LENGTH}`}>
+    <div class="password-stats">
+      <span>{bi("Попытки", "Attempts")} <strong>{historylength}/{MAX_ATTEMPTS}</strong></span>
+      <span>{bi("Время", "Time")} <strong>{timeLeft}s</strong></span>
+    </div>
     <div
       class="code-grid history-grid mt-4 pb-2 mb-2 h-28 border-b border-gray-400"
       id="scrollback"
@@ -255,6 +292,13 @@
     <p class="hint-text">
       {bi("Угадайте пароль. После каждой попытки появятся подсказки.", "Guess the password. Each attempt reveals new clues.")}
     </p>
+
+    {#if failed}
+      <div class="password-overlay">
+        <strong>{timeLeft <= 0 ? bi("Время истекло", "Time expired") : bi("Попытки закончились", "No attempts left")}</strong>
+        <button type="button" on:click={resetGame}>{bi("Начать заново", "Restart")}</button>
+      </div>
+    {/if}
   </div>
 </main>
 
@@ -283,11 +327,13 @@
   }
 
   .password-card {
+    position: relative;
     flex: 0 0 auto;
     min-width: 0;
     width: min(420px, 100%);
     margin: auto 0;
   }
+
 
   .buttonpad {
     height: 40svh;
@@ -295,7 +341,7 @@
 
   .code-grid {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--password-length), minmax(0, 1fr));
     gap: clamp(6px, 2.5vw, 14px);
   }
 
@@ -354,6 +400,41 @@
   .special-btn {
     background: rgb(23, 37, 84);
     border-color: rgb(23, 37, 84);
+  }
+
+  .password-stats {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    color: rgb(156, 163, 175);
+    font-size: 12px;
+  }
+
+  .password-stats strong { color: white; }
+
+  .password-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: grid;
+    place-content: center;
+    gap: 12px;
+    padding: 20px;
+    border-radius: 16px;
+    background: rgba(0, 0, 0, 0.94);
+    text-align: center;
+  }
+
+  .password-overlay strong { font-size: 24px; }
+
+  .password-overlay button {
+    padding: 14px;
+    border: 1px solid rgb(59, 130, 246);
+    border-radius: 12px;
+    background: rgb(30, 58, 138);
+    color: white;
+    font-weight: 900;
   }
 
   .hint-text {

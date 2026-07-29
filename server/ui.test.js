@@ -136,6 +136,30 @@ test("all ten standard minigames are routed and can reach completion", () => {
   }
 });
 
+test("every standard minigame reads the lobby difficulty", () => {
+  const readers = {
+    SimonSays: "getMinigameDifficulty",
+    Wiretap: "getMinigameDifficulty",
+    Password: "getMinigameDifficulty",
+    Mining: "getMinigameDifficulty",
+    Virus: "getMinigameDifficulty",
+    SumToHundred: "getSumRoundPattern",
+    DeleteEvidence: "getMinigameDifficulty",
+    PacketRouting: "getMinigameDifficulty",
+    AccessLog: "getMinigameDifficulty",
+    PowerGrid: "getMinigameDifficulty",
+  };
+
+  for (const [component, reader] of Object.entries(readers)) {
+    const source = fs.readFileSync(
+      path.join(projectRoot, "src", "lib", "minigames", component + ".svelte"),
+      "utf8"
+    );
+    assert.match(source, new RegExp("\\b" + reader + "\\b"), component);
+    assert.match(source, /lobbyStore/, component);
+  }
+});
+
 test("agent abilities stay hidden and every sabotage is an actual button", () => {
   const source = fs.readFileSync(
     path.join(projectRoot, "src", "routes", "game", "+page.svelte"),
@@ -285,8 +309,10 @@ test("minigame onboarding explains advanced mechanics without splitting long tit
   assert.ok((briefings.match(/controls:/g) || []).length >= 11);
   assert.ok((briefings.match(/success:/g) || []).length >= 11);
   assert.ok((briefings.match(/warning:/g) || []).length >= 11);
-  assert.match(routing, /const GAME_TIME = 120/);
-  assert.match(virus, /class="armor-alert"/);
+  assert.match(routing, /const GAME_TIME: number = settings\.time/);
+  assert.match(virus, /hitsRemaining: kind === "armored" \? 2 : 1/);
+  assert.match(virus, /class="shield"/);
+  assert.doesNotMatch(virus, /class="tool-selector"/);
   assert.match(virus, /getVirusSpawnDelay/);
   assert.match(powerGrid, /getPowerGridState/);
   assert.match(wiretap, /captureArmed/);

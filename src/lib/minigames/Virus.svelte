@@ -10,9 +10,11 @@
     pickVirusKind,
   } from "$lib/minigames/virusLogic.js";
   import { onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
   type ThreatKind = "normal" | "fast" | "armored" | "stealth";
-  type ToolKind = "quarantine" | "breaker";
   type Threat = {
     id: number;
     cell: number;
@@ -25,9 +27,10 @@
   };
 
   const CELL_COUNT = 12;
-  const TARGET_SCORE = 22;
-  const MAX_BREACHES = 4;
-  const GAME_TIME = 65;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).virus;
+  const TARGET_SCORE = settings.targetScore;
+  const MAX_BREACHES = settings.maxBreaches;
+  const GAME_TIME: number = settings.time;
 
   let threats: Threat[] = [];
   let threatByCell = new Map<number, Threat>();
@@ -36,8 +39,7 @@
   let breaches = 0;
   let falsePositives = 0;
   let combo = 0;
-  let selectedTool: ToolKind = "quarantine";
-  let timeLeft = GAME_TIME;
+  let timeLeft: number = GAME_TIME;
   let now = Date.now();
   let deadline = 0;
   let nextThreatId = 1;
@@ -56,7 +58,6 @@
   $: bi = (ru: string, en: string) => ($language === "en" ? en : ru);
   $: threatByCell = new Map(threats.map((threat) => [threat.cell, threat]));
   $: wave = getVirusWave(quarantined);
-  $: armoredThreatPresent = threats.some((threat) => threat.kind === "armored");
 
   onMount(startGame);
   onDestroy(cleanup);
@@ -69,7 +70,6 @@
     breaches = 0;
     falsePositives = 0;
     combo = 0;
-    selectedTool = "quarantine";
     timeLeft = GAME_TIME;
     now = Date.now();
     deadline = now + GAME_TIME * 1000;
@@ -115,12 +115,16 @@
     if (breaches >= MAX_BREACHES || timeLeft <= 0) failGame();
   }
 
-  function scheduleThreat(delay = getVirusSpawnDelay(quarantined)) {
+  function scheduleThreat(
+    delay = getVirusSpawnDelay(quarantined) * settings.spawnDelayScale
+  ) {
     if (spawnTimer) clearTimeout(spawnTimer);
     spawnTimer = setTimeout(() => {
       spawnTimer = null;
       spawnThreat();
-      if (active) scheduleThreat(getVirusSpawnDelay(quarantined));
+      if (active) {
+        scheduleThreat(getVirusSpawnDelay(quarantined) * settings.spawnDelayScale);
+      }
     }, delay);
   }
 
@@ -176,8 +180,8 @@
       kind = "armored";
       armoredIntroduced = true;
       feedback = bi(
-        "СИНЯЯ БРОНЯ: выберите «Пробой брони»",
-        "BLUE ARMOR: select Armor breaker"
+        "СИНЯЯ БРОНЯ: первый тап снимает щит, второй уничтожает вирус",
+        "BLUE ARMOR: the first tap breaks the shield, the second removes the virus"
       );
     }
     const lifetime =
@@ -196,7 +200,7 @@
         id: nextThreatId++,
         cell: freeCells[Math.floor(Math.random() * freeCells.length)],
         kind,
-        hitsRemaining: 1,
+        hitsRemaining: kind === "armored" ? 2 : 1,
         spawnedAt,
         expiresAt: spawnedAt + lifetime,
         nextMoveAt:
@@ -260,12 +264,15 @@
       return;
     }
 
-    const correctTool = threat.kind === "armored" ? "breaker" : "quarantine";
-    if (selectedTool !== correctTool) {
-      applyMistake(
-        threat.kind === "armored"
-          ? bi("Нужен пробой брони: −1 очко", "Armor breaker required: −1 point")
-          : bi("Нужен карантин: −1 очко", "Quarantine required: −1 point")
+    if (threat.kind === "armored" && threat.hitsRemaining > 1) {
+      threats = threats.map((candidate) =>
+        candidate.id === threat.id
+          ? { ...candidate, hitsRemaining: 1 }
+          : candidate
+      );
+      feedback = bi(
+        "Щит разрушен — нажмите вирус ещё раз",
+        "Shield broken — tap the virus once more"
       );
       return;
     }
@@ -341,8 +348,8 @@
     <h1>{bi("Карантин сети", "Network quarantine")}</h1>
     <p class="description">
       {bi(
-        "Нагрузка растёт постепенно. Красные, жёлтые и фиолетовые угрозы удаляются карантином; синие узлы со щитом ◆ — только пробоем брони.",
-        "The load increases gradually. Red, yellow, and purple threats use Quarantine; blue nodes with a ◆ shield require Armor breaker."
+        "Нагрузка растёт постепенно. Нажимайте вирусы; у синего бронированного узла первый тап снимает прозрачный щит, второй уничтожает угрозу.",
+        "The load increases gradually. Tap viruses; on a blue armored node, the first tap breaks the transparent shield and the second removes the threat."
       )}
     </p>
 
@@ -365,38 +372,6 @@
       </div>
     </div>
 
-    <div class="tool-selector" role="group" aria-label={bi("Инструмент", "Tool")}>
-      <button
-        type="button"
-        class:active={selectedTool === "quarantine"}
-        on:click={() => (selectedTool = "quarantine")}
-      >
-        <b>▣</b>
-        <span>{bi("Карантин", "Quarantine")}</span>
-        <small>{bi("вирус / быстрый / скрытый", "normal / fast / stealth")}</small>
-      </button>
-      <button
-        type="button"
-        class:active={selectedTool === "breaker"}
-        class:recommended={armoredThreatPresent && selectedTool !== "breaker"}
-        on:click={() => (selectedTool = "breaker")}
-      >
-        <b>◆</b>
-        <span>{bi("Пробой брони", "Armor breaker")}</span>
-        <small>{bi("только броня", "armored only")}</small>
-      </button>
-    </div>
-
-    {#if armoredThreatPresent}
-      <div class="armor-alert" role="status">
-        <b>◆</b>
-        <span>{bi(
-          "БРОНИРОВАННЫЙ ВИРУС: нажмите «Пробой брони», затем синий узел со щитом.",
-          "ARMORED VIRUS: tap Armor breaker, then the blue shielded node."
-        )}</span>
-      </div>
-    {/if}
-
     <div class="scan-grid">
       {#each Array(CELL_COUNT) as _, cell}
         {@const threat = threatByCell.get(cell)}
@@ -408,6 +383,7 @@
           class:decoy={threat == null && decoyCells.has(cell)}
           class:fast={threat?.kind === "fast"}
           class:armored={threat?.kind === "armored"}
+          class:exposed={threat?.kind === "armored" && threat.hitsRemaining === 1}
           class:stealth={threat?.kind === "stealth"}
           class:cloaked
           aria-label={threat
@@ -423,7 +399,9 @@
           />
           {#if threat && !cloaked}
             <b class="kind">{kindLabel(threat.kind)}</b>
-            {#if threat.kind === "armored"}<i class="shield">◆</i>{/if}
+            {#if threat.kind === "armored" && threat.hitsRemaining > 1}
+              <i class="shield" aria-hidden="true"></i>
+            {/if}
             <span class="life"><i style={`width:${threatLife(threat)}%`}></i></span>
           {:else}
             <b class="safe">{bi("ФАЙЛ", "FILE")}</b>
@@ -581,86 +559,6 @@
     gap: clamp(5px, 1.7vw, 9px);
   }
 
-  .tool-selector {
-    margin: 0 0 9px;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px;
-  }
-
-  .tool-selector button {
-    min-width: 0;
-    padding: 8px 10px;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 1px 7px;
-    align-items: center;
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 11px;
-    background: rgba(255, 255, 255, 0.035);
-    color: rgba(255, 255, 255, 0.7);
-    text-align: left;
-  }
-
-  .tool-selector button.active {
-    border-color: #4ade80;
-    background: rgba(22, 101, 52, 0.35);
-    color: white;
-  }
-
-  .tool-selector button.recommended {
-    border-color: #60a5fa;
-    background: rgba(30, 64, 175, 0.3);
-    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.15);
-    animation: armor-tool 0.65s ease-in-out infinite alternate;
-  }
-
-  .tool-selector button > b {
-    grid-row: 1 / 3;
-    color: #86efac;
-    font-size: 18px;
-  }
-
-  .tool-selector button > span {
-    min-width: 0;
-    font-size: 11px;
-    font-weight: 900;
-  }
-
-  .tool-selector button > small {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    color: rgba(255, 255, 255, 0.42);
-    font-size: 7px;
-  }
-
-  .armor-alert {
-    margin: 0 0 8px;
-    padding: 8px 10px;
-    display: grid;
-    grid-template-columns: 24px minmax(0, 1fr);
-    gap: 8px;
-    align-items: center;
-    border: 1px solid rgba(96, 165, 250, 0.62);
-    border-radius: 11px;
-    background: rgba(30, 64, 175, 0.28);
-    color: #dbeafe;
-  }
-
-  .armor-alert b {
-    display: grid;
-    place-items: center;
-    color: #93c5fd;
-    font-size: 20px;
-  }
-
-  .armor-alert span {
-    min-width: 0;
-    font-size: 9px;
-    font-weight: 900;
-    line-height: 1.35;
-  }
-
   .node {
     position: relative;
     min-width: 0;
@@ -741,6 +639,11 @@
     background: radial-gradient(circle, rgba(30, 64, 175, 0.55), #070b16);
   }
 
+  .node.armored.exposed {
+    border-color: rgba(96, 165, 250, 0.58);
+    box-shadow: inset 0 0 18px rgba(96, 165, 250, 0.2);
+  }
+
   .node.stealth {
     border-color: #c084fc;
     background: radial-gradient(circle, rgba(88, 28, 135, 0.55), #100719);
@@ -775,12 +678,14 @@
 
   .shield {
     position: absolute;
-    top: 5px;
-    right: 6px;
-    color: #bfdbfe;
-    font-size: 10px;
-    font-style: normal;
-    font-weight: 950;
+    inset: 15% 14% 17%;
+    border: 2px solid rgba(191, 219, 254, 0.82);
+    border-radius: 50%;
+    background: rgba(96, 165, 250, 0.12);
+    box-shadow:
+      inset 0 0 12px rgba(147, 197, 253, 0.22),
+      0 0 10px rgba(96, 165, 250, 0.35);
+    pointer-events: none;
   }
 
   .life {
@@ -876,10 +781,6 @@
     50% { border-color: rgba(192, 132, 252, 0.34); }
   }
 
-  @keyframes armor-tool {
-    to { box-shadow: 0 0 13px rgba(96, 165, 250, 0.36); }
-  }
-
   @media (max-width: 430px) {
     .terminal { padding: 13px; }
     .stats div { padding: 6px; }
@@ -894,10 +795,6 @@
     .wave-panel { padding-top: 5px; padding-bottom: 5px; }
     .terminal { padding-top: 13px; padding-bottom: 10px; }
     .footer-status { min-height: 24px; margin-top: 5px; }
-    .tool-selector button { padding-top: 5px; padding-bottom: 5px; }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .tool-selector button.recommended { animation: none; }
-  }
 </style>

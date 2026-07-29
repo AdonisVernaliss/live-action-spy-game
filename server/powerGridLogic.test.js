@@ -22,3 +22,18 @@ test("power grid rejects excess allocation and circuit imbalance", () => {
   assert.equal(getPowerGridState([22, 24, 16, 20], phase).circuitsOk, false);
   assert.equal(getPowerGridState([18, 24, 16, 20], phase).loadOk, false);
 });
+
+test("easy power grid accepts a wider circuit tolerance than hard mode", () => {
+  const phase = POWER_GRID_PHASES[0];
+  const allocation = [22, 24, 20, 22];
+  const easy = getPowerGridState(allocation, phase);
+  const hard = getPowerGridState(allocation, phase, {
+      maxExcess: 4,
+      maxCircuitDelta: 3,
+      targetPadding: 0,
+    });
+  assert.deepEqual([easy.targetMin, easy.targetMax], [81, 91]);
+  assert.deepEqual([hard.targetMin, hard.targetMax], [84, 88]);
+  assert.equal(easy.stable, true);
+  assert.equal(hard.stable, false);
+});

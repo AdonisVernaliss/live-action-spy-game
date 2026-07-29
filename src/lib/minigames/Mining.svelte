@@ -2,10 +2,15 @@
   import { gotoReplace } from "$lib/util";
   import { onDestroy, onMount } from "svelte";
   import { language } from "$lib/i18n";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
-  const LOCKS_PER_MODULE = 4;
-  const REQUIRED_LOCKS = 12;
-  const GAME_TIME = 70;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).mining;
+  const MODULE_COUNT = settings.targetWidths.length;
+  const LOCKS_PER_MODULE: number = settings.locksPerModule;
+  const REQUIRED_LOCKS = MODULE_COUNT * LOCKS_PER_MODULE;
+  const GAME_TIME: number = settings.time;
 
   let running = false;
   let finished = false;
@@ -51,7 +56,8 @@
 
   $: targetLeft = Math.max(1, targetCenter - targetWidth / 2);
   $: targetRight = Math.min(99, targetCenter + targetWidth / 2);
-  $: moduleNumber = Math.min(3, Math.floor(locks / LOCKS_PER_MODULE) + 1);
+
+  $: moduleNumber = Math.min(MODULE_COUNT, Math.floor(locks / LOCKS_PER_MODULE) + 1);
   $: moduleLocks = locks % LOCKS_PER_MODULE;
 
   onMount(startGame);
@@ -82,19 +88,20 @@
     if (!running) return;
     const delta = Math.min(40, now - previous);
     previous = now;
-    const moduleIndex = Math.min(2, Math.floor(locks / LOCKS_PER_MODULE));
+    const moduleIndex = Math.min(MODULE_COUNT - 1, Math.floor(locks / LOCKS_PER_MODULE));
     const speed = moduleIndex === 0
       ? 0.064
       : moduleIndex === 1
         ? 0.062 + Math.sin(now / 430) * 0.025
         : 0.078;
+    const adjustedSpeed = speed * settings.speedScale;
 
     if (moduleIndex === 2 && now >= nextReverseAt && cursor > 8 && cursor < 92) {
       direction *= -1;
       nextReverseAt = now + 900 + Math.random() * 650;
     }
 
-    cursor += direction * delta * speed;
+    cursor += direction * delta * adjustedSpeed;
     if (cursor >= 100) { cursor = 100; direction = -1; }
     if (cursor <= 0) { cursor = 0; direction = 1; }
     frame = requestAnimationFrame(animate);
@@ -121,7 +128,7 @@
     } else {
       const moduleStart = Math.floor(locks / LOCKS_PER_MODULE) * LOCKS_PER_MODULE;
       locks = Math.max(moduleStart, locks - 1);
-      heat = Math.min(100, heat + 24);
+      heat = Math.min(100, heat + settings.missHeat);
       message = "error";
       if (heat >= 100) {
         locks = moduleStart;
@@ -180,8 +187,8 @@
   }
 
   function chooseTarget() {
-    const moduleIndex = Math.min(2, Math.floor(locks / LOCKS_PER_MODULE));
-    targetWidth = [20, 16, 14][moduleIndex];
+    const moduleIndex = Math.min(MODULE_COUNT - 1, Math.floor(locks / LOCKS_PER_MODULE));
+    targetWidth = settings.targetWidths[moduleIndex];
     targetCenter = 12 + Math.random() * 76;
   }
 
@@ -221,10 +228,10 @@
   <section class="reactor-card">
     <p class="eyebrow">{bi("Хеш-реактор", "Hash reactor")}</p>
     <h1>{bi("Калибровка хеш-реактора", "Hash reactor calibration")}</h1>
-    <p class="description">{bi("Фиксируйте бегущий индикатор только внутри зелёного диапазона. Четыре точных хеша стабилизируют один модуль.", "Lock the moving indicator only inside the green range. Four exact hashes stabilize one module.")}</p>
+    <p class="description">{bi("Фиксируйте бегущий индикатор только внутри зелёного диапазона. Заполните шкалу хешей каждого модуля.", "Lock the moving indicator only inside the green range. Fill the hash meter for every module.")}</p>
 
     <div class="status-grid">
-      <div><small>{bi("Модуль", "Module")}</small><strong>{moduleNumber}/3</strong></div>
+      <div><small>{bi("Модуль", "Module")}</small><strong>{moduleNumber}/{MODULE_COUNT}</strong></div>
       <div><small>{bi("Хеши модуля", "Module hashes")}</small><strong>{moduleLocks}/{LOCKS_PER_MODULE}</strong></div>
       <div><small>{bi("Время", "Time")}</small><strong>{timeLeft}s</strong></div>
     </div>

@@ -2,10 +2,15 @@
   import { gotoReplace } from "$lib/util";
   import { onDestroy, onMount } from "svelte";
   import { language } from "$lib/i18n";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
-  const GRID_SIZE = 6;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).packetRouting;
+  const GRID_SIZE: number = settings.gridSize;
   const CELL_COUNT = GRID_SIZE * GRID_SIZE;
-  const GAME_TIME = 120;
+  const MINIMUM_PATH_LENGTH: number = settings.minimumPathLength;
+  const GAME_TIME: number = settings.time;
   const N = 1;
   const E = 2;
   const S = 4;
@@ -60,7 +65,7 @@
 
   function buildRoute() {
     let path = createRoute();
-    for (let attempt = 0; attempt < 40 && path.length < 15; attempt += 1) {
+    for (let attempt = 0; attempt < 40 && path.length < MINIMUM_PATH_LENGTH; attempt += 1) {
       path = createRoute();
     }
     return path;
@@ -217,7 +222,7 @@
 
     <div class="network-shell">
       <span class="source" style={`top:${(sourceRow + 0.5) * (100 / GRID_SIZE)}%`}>{bi("ВХ", "IN")} →</span>
-      <div class="network">
+      <div class="network" style={`--grid-size:${GRID_SIZE}`}>
         {#each connectors as mask, index}
           <button
             type="button"
@@ -334,7 +339,7 @@
 
   .network {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--grid-size), minmax(0, 1fr));
     gap: clamp(3px, 1.2vw, 6px);
     padding: 7px;
     border: 1px solid rgba(52, 211, 153, 0.1);

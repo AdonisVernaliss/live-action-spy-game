@@ -3,14 +3,18 @@
   import { onDestroy, onMount } from "svelte";
   import { language } from "$lib/i18n";
   import {
-    POWER_GRID_MAX_CIRCUIT_DELTA,
-    POWER_GRID_MAX_EXCESS,
     POWER_GRID_PHASES,
     getPowerGridState,
   } from "$lib/minigames/powerGridLogic.js";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
-  const REQUIRED_STABILITY = 8;
-  const MAX_TIME = 100;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).powerGrid;
+  const REQUIRED_STABILITY: number = settings.stability;
+  const MAX_TIME: number = settings.time;
+  const POWER_GRID_MAX_EXCESS: number = settings.maxExcess;
+  const POWER_GRID_MAX_CIRCUIT_DELTA: number = settings.maxCircuitDelta;
   const names = [
     ["Серверы", "Servers"],
     ["Связь", "Comms"],
@@ -21,7 +25,7 @@
   let demands = [...POWER_GRID_PHASES[0].demands];
   let allocation = [30, 12, 29, 10];
   let stability = 0;
-  let timeLeft = MAX_TIME;
+  let timeLeft: number = MAX_TIME;
   let deadline = 0;
   let lastTick = 0;
   let active = true;
@@ -31,12 +35,14 @@
   let bi = (ru: string, _en: string) => ru;
   $: bi = (ru: string, en: string) => ($language === "en" ? en : ru);
   $: phaseProfile = POWER_GRID_PHASES[phase];
-  $: gridState = getPowerGridState(allocation, phaseProfile);
+  $: gridState = getPowerGridState(allocation, phaseProfile, settings);
   $: total = gridState.total;
   $: sectorsOk = gridState.sectorsOk;
   $: circuitA = gridState.circuitA;
   $: circuitB = gridState.circuitB;
   $: circuitDelta = gridState.circuitDelta;
+  $: targetMin = gridState.targetMin;
+  $: targetMax = gridState.targetMax;
   $: loadOk = gridState.loadOk;
   $: circuitsOk = gridState.circuitsOk;
   $: stable = gridState.stable;
@@ -115,12 +121,12 @@
     <h1>{bi("Стабилизация энергосети", "Power grid stabilization")}</h1>
     <div class="phase-pill">{bi("Этап", "Stage")} <strong>{phase + 1}/{POWER_GRID_PHASES.length}</strong></div>
     <p class="description">{bi(
-      `Попадите в диапазон ${phaseProfile.target[0]}–${phaseProfile.target[1]} единиц, закройте запрос каждого сектора без избытка выше ${POWER_GRID_MAX_EXCESS} и удерживайте разницу контуров не больше ${POWER_GRID_MAX_CIRCUIT_DELTA}.`,
-      `Hit ${phaseProfile.target[0]}–${phaseProfile.target[1]} total units, meet every sector without more than ${POWER_GRID_MAX_EXCESS} excess, and keep the circuit difference at ${POWER_GRID_MAX_CIRCUIT_DELTA} or less.`
+      `Попадите в диапазон ${targetMin}–${targetMax} единиц, закройте запрос каждого сектора без избытка выше ${POWER_GRID_MAX_EXCESS} и удерживайте разницу контуров не больше ${POWER_GRID_MAX_CIRCUIT_DELTA}.`,
+      `Hit ${targetMin}–${targetMax} total units, meet every sector without more than ${POWER_GRID_MAX_EXCESS} excess, and keep the circuit difference at ${POWER_GRID_MAX_CIRCUIT_DELTA} or less.`
     )}</p>
 
     <div class="summary">
-      <div><small>{bi("Нагрузка", "Load")}</small><strong class:bad-value={!loadOk}>{total}</strong><span>{phaseProfile.target[0]}–{phaseProfile.target[1]}</span></div>
+      <div><small>{bi("Нагрузка", "Load")}</small><strong class:bad-value={!loadOk}>{total}</strong><span>{targetMin}–{targetMax}</span></div>
       <div><small>{bi("Контуры", "Circuits")}</small><strong class:bad-value={!circuitsOk}>Δ {circuitDelta}</strong><span>≤ {POWER_GRID_MAX_CIRCUIT_DELTA}</span></div>
       <div><small>{bi("Стабильность", "Stability")}</small><strong>{stability.toFixed(1)}s</strong><span>/ {REQUIRED_STABILITY}s</span></div>
       <div><small>{bi("Осталось", "Remaining")}</small><strong>{timeLeft}s</strong><span>{bi("таймер", "timer")}</span></div>
@@ -149,7 +155,7 @@
     <p class:good={stable} class="state">{total > 100
       ? bi("ПЕРЕГРУЗКА СЕТИ", "GRID OVERLOAD")
       : !loadOk
-        ? bi(`ПОПАДИТЕ В ДИАПАЗОН ${phaseProfile.target[0]}–${phaseProfile.target[1]}`, `HIT LOAD RANGE ${phaseProfile.target[0]}–${phaseProfile.target[1]}`)
+        ? bi(`ПОПАДИТЕ В ДИАПАЗОН ${targetMin}–${targetMax}`, `HIT LOAD RANGE ${targetMin}–${targetMax}`)
         : !sectorsOk.every(Boolean)
           ? bi("ЗАКРОЙТЕ ЗАПРОСЫ СЕКТОРОВ", "MEET EVERY SECTOR DEMAND")
           : !circuitsOk

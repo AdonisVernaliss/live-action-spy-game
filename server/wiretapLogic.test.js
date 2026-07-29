@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  WIRETAP_HOLD_SECONDS,
-  WIRETAP_ROUNDS,
   driftWiretapTarget,
   getWiretapStation,
   isWiretapJammed,
@@ -11,11 +9,6 @@ import {
   shouldDriftWiretapTarget,
   wiretapSignalQuality,
 } from "../src/lib/minigames/wiretapLogic.js";
-
-test("wiretap uses three seven-second interception rounds", () => {
-  assert.equal(WIRETAP_ROUNDS, 3);
-  assert.equal(WIRETAP_HOLD_SECONDS, 7);
-});
 
 test("wiretap station is derived only from known physical tags", () => {
   assert.equal(getWiretapStation("wiretap1"), 1);
@@ -34,6 +27,8 @@ test("signal quality and lock require both radar axes to be aligned", () => {
   assert.equal(isWiretapLocked([53, 52], [50, 50], 1), true);
   assert.equal(isWiretapLocked([54, 54], [50, 50], 2), false);
   assert.equal(isWiretapLocked([50, 50], [50, 50], 3, true), false);
+  assert.equal(isWiretapLocked([54.5, 50], [50, 50], 1), false);
+  assert.equal(isWiretapLocked([54.5, 50], [50, 50], 1, false, { toleranceBonus: 1.5, minimumQualityAdjustment: -2 }), true);
 });
 
 test("station profiles add drift and jamming without moving outside the radar", () => {

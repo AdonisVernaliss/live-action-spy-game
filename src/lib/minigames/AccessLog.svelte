@@ -2,8 +2,15 @@
   import { gotoReplace } from "$lib/util";
   import { onDestroy, onMount } from "svelte";
   import { language } from "$lib/i18n";
+  import { get } from "svelte/store";
+  import { lobbyStore } from "$lib/stores";
+  import { getMinigameDifficulty } from "$lib/gameDifficulty.js";
 
-  const GOAL = 12;
+  const settings = getMinigameDifficulty(get(lobbyStore)?.difficulty).accessLog;
+  const GOAL: number = settings.goal;
+  const MAX_STRIKES: number = settings.maxStrikes;
+  const GAME_TIME: number = settings.time;
+  const CORRECT_PER_RULE: number = settings.correctPerRule;
   const rules = [
     { title: ["Внешние адреса запрещены", "External addresses are forbidden"], hint: ["Разрешайте только IP 10.x.x.x", "Allow only 10.x.x.x IPs"], check: (log: Log) => log.internal },
     { title: ["Опасные операции запрещены", "Dangerous operations are forbidden"], hint: ["DELETE и EXPORT нужно блокировать", "Block DELETE and EXPORT"], check: (log: Log) => !["DELETE","EXPORT"].includes(log.action) },
@@ -15,7 +22,7 @@
   let correct = 0;
   let strikes = 0;
   let combo = 0;
-  let timeLeft = 55;
+  let timeLeft = GAME_TIME;
   let feedback = "";
   let locked = false;
   let failed = false;
@@ -49,7 +56,7 @@
 
   function startGame() {
     cleanup();
-    correct=0;strikes=0;combo=0;timeLeft=55;ruleIndex=0;feedback="";locked=false;failed=false;current=makeLog();
+    correct=0;strikes=0;combo=0;timeLeft=GAME_TIME;ruleIndex=0;feedback="";locked=false;failed=false;current=makeLog();
     timer=setInterval(()=>{timeLeft-=1;if(timeLeft<=0)fail();},1000);
   }
   function makeLog():Log {
@@ -62,8 +69,8 @@
   function decide(allow:boolean){
     if(locked||failed)return;locked=true;const shouldAllow=rules[ruleIndex].check(current);
     if(allow===shouldAllow){correct+=1;combo+=1;feedback="correct";if(correct>=GOAL){if(timer)clearInterval(timer);schedule(()=>gotoReplace("/minigamedone"),700);return;}}
-    else{strikes+=1;combo=0;feedback=shouldAllow?"allow":"block";if(strikes>=3){schedule(fail,500);return;}}
-    schedule(()=>{ruleIndex=Math.min(2,Math.floor(correct/4));current=makeLog();feedback="";locked=false;},550);
+    else{strikes+=1;combo=0;feedback=shouldAllow?"allow":"block";if(strikes>=MAX_STRIKES){schedule(fail,500);return;}}
+    schedule(()=>{ruleIndex=Math.min(rules.length - 1,Math.floor(correct/CORRECT_PER_RULE));current=makeLog();feedback="";locked=false;},550);
   }
   function fail(){if(timer)clearInterval(timer);failed=true;locked=true;}
 </script>
@@ -71,7 +78,7 @@
 <main class="log-page"><section class="terminal">
   <p class="eyebrow">{bi("Аудит безопасности", "Security audit")}</p><h1>{bi("Анализ журнала", "Access log analysis")}</h1>
   <div class="rule"><small>{bi("Текущее правило", "Current rule")}</small><strong>{ruleText(rules[ruleIndex].title)}</strong><span>{ruleText(rules[ruleIndex].hint)}</span></div>
-  <div class="stats"><span>{bi("Проверено", "Reviewed")} <b>{correct}/{GOAL}</b></span><span>{bi("Серия", "Combo")} <b>×{combo}</b></span><span>{bi("Ошибки", "Errors")} <b>{strikes}/3</b></span><span>{bi("Время", "Time")} <b>{timeLeft}s</b></span></div>
+  <div class="stats"><span>{bi("Проверено", "Reviewed")} <b>{correct}/{GOAL}</b></span><span>{bi("Серия", "Combo")} <b>×{combo}</b></span><span>{bi("Ошибки", "Errors")} <b>{strikes}/{MAX_STRIKES}</b></span><span>{bi("Время", "Time")} <b>{timeLeft}s</b></span></div>
   {#if current}<article class="log-entry" class:flash={feedback}>
     <div class="log-head"><span>{bi("СОБЫТИЕ ДОСТУПА", "ACCESS EVENT")}</span><time>{current.time}</time></div>
     <dl><div><dt>{bi("ПОЛЬЗОВАТЕЛЬ", "USER")}</dt><dd>{current.user}</dd></div><div><dt>{bi("IP-АДРЕС", "IP ADDRESS")}</dt><dd>{current.ip}</dd></div><div><dt>{bi("ДЕЙСТВИЕ", "ACTION")}</dt><dd class:danger={["DELETE","EXPORT"].includes(current.action)}>{current.action}</dd></div><div><dt>{bi("УСТРОЙСТВО", "DEVICE")}</dt><dd class:danger={!current.trusted}>{current.trusted ? bi("ДОВЕРЕННОЕ", "TRUSTED") : bi("НЕИЗВЕСТНОЕ", "UNKNOWN")}</dd></div></dl>

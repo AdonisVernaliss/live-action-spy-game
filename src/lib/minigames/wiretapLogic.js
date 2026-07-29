@@ -1,6 +1,3 @@
-export const WIRETAP_ROUNDS = 3;
-export const WIRETAP_HOLD_SECONDS = 7;
-
 /** @typedef {1 | 2 | 3} WiretapStation */
 /** @typedef {[number, number]} WiretapCoordinates */
 /**
@@ -109,15 +106,27 @@ export function isWiretapTargetVisible(station, tick) {
  * @param {WiretapCoordinates} target
  * @param {WiretapStation} station
  * @param {boolean} [jammed]
+ * @param {{toleranceBonus?: number, minimumQualityAdjustment?: number}} [tuning]
  */
-export function isWiretapLocked(controls, target, station, jammed = false) {
+export function isWiretapLocked(
+  controls,
+  target,
+  station,
+  jammed = false,
+  tuning = {}
+) {
   if (jammed) return false;
   const profile = WIRETAP_PROFILES[station] || WIRETAP_PROFILES[1];
+  const tolerance = Math.max(1, profile.tolerance + (tuning.toleranceBonus || 0));
+  const minimumQuality = Math.max(
+    1,
+    Math.min(100, profile.minimumQuality + (tuning.minimumQualityAdjustment || 0))
+  );
   return (
     wiretapErrors(controls, target).every(
-      (error) => error <= profile.tolerance
+      (error) => error <= tolerance
     ) &&
-    wiretapSignalQuality(controls, target) >= profile.minimumQuality
+    wiretapSignalQuality(controls, target) >= minimumQuality
   );
 }
 

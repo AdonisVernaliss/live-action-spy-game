@@ -31,11 +31,11 @@ export const MINIGAME_BRIEFINGS: Record<string, MinigameBriefing> = {
   "1": {
     title: { ru: "Перехват сигнала", en: "Signal interception" },
     objective: {
-      ru: "Найдите на пеленгаторе и удержите три сигнальных импульса на этой физической точке.",
-      en: "Locate and hold three signal bursts on the radar at this physical station.",
+      ru: "Найдите на пеленгаторе и удержите указанное число сигнальных импульсов на этой физической точке.",
+      en: "Locate and hold the required number of signal bursts on the radar at this physical station.",
     },
     controls: { ru: "Настройте частоту и фазу ползунками, затем включите захват сигнала.", en: "Tune frequency and phase with the sliders, then arm signal capture." },
-    success: { ru: "Держите качество в зелёной зоне 7 секунд для каждого из трёх импульсов.", en: "Keep quality in the green zone for 7 seconds on each of three bursts." },
+    success: { ru: "Удерживайте каждый импульс в зелёной зоне в течение указанного на экране времени.", en: "Keep every burst in the green zone for the time shown on screen." },
     warning: { ru: "Цель дрейфует, а помехи прерывают фиксацию — продолжайте корректировать ползунки.", en: "The target drifts and jamming interrupts the lock, so keep adjusting the sliders." },
     rules: [
       { ru: "Цель появляется короткими импульсами; ищите её частоту и фазу по общей силе сигнала.", en: "The target appears in short bursts; use overall signal strength to find its frequency and phase." },
@@ -46,11 +46,11 @@ export const MINIGAME_BRIEFINGS: Record<string, MinigameBriefing> = {
   "2": {
     title: { ru: "Взлом пароля", en: "Password crack" },
     objective: {
-      ru: "Определите пятизначный код. Цифры могут повторяться.",
-      en: "Determine the five-digit code. Digits may repeat.",
+      ru: "Определите код указанной длины. Цифры могут повторяться.",
+      en: "Determine the code of the displayed length. Digits may repeat.",
     },
-    controls: { ru: "Введите пять цифр и подтвердите попытку.", en: "Enter five digits and submit the attempt." },
-    success: { ru: "Получите пять зелёных отметок в одной строке.", en: "Get five green marks in a single row." },
+    controls: { ru: "Введите все цифры кода и подтвердите попытку.", en: "Enter every digit of the code and submit the attempt." },
+    success: { ru: "Получите зелёные отметки во всех позициях одной строки.", en: "Get green marks in every position of one row." },
     warning: { ru: "Жёлтая цифра верна, но находится в другой позиции.", en: "A yellow digit is correct but belongs in another position." },
     rules: [
       { ru: "Зелёная отметка: цифра и позиция верны.", en: "Green: both digit and position are correct." },
@@ -76,14 +76,14 @@ export const MINIGAME_BRIEFINGS: Record<string, MinigameBriefing> = {
   "4": {
     title: { ru: "Уничтожение вирусов", en: "Virus cleanup" },
     objective: {
-      ru: "Удаляйте вирусы правильным инструментом и не повреждайте обычные файлы.",
-      en: "Remove viruses with the correct tool and avoid damaging normal files." },
-    controls: { ru: "Сначала выберите инструмент, затем нажмите заражённый узел.", en: "Select a tool first, then tap the infected node." },
-    success: { ru: "Изолируйте 22 угрозы. Первые четыре появляются по одной и дают время освоиться.", en: "Isolate 22 threats. The first four appear one at a time so you can learn." },
-    warning: { ru: "Синий узел со щитом ◆ — броня: только «Пробой брони». Все остальные угрозы — «Карантин».", en: "A blue node with a ◆ shield is armored: use Armor breaker. Use Quarantine for every other threat." },
+      ru: "Удаляйте вирусы и не повреждайте обычные файлы.",
+      en: "Remove viruses without damaging normal files." },
+    controls: { ru: "Нажимайте заражённые узлы. Отдельный инструмент выбирать не нужно.", en: "Tap infected nodes. No separate tool is needed." },
+    success: { ru: "Удалите указанное на экране число угроз. Первые четыре появляются по одной.", en: "Remove the number of threats shown on screen. The first four appear one at a time." },
+    warning: { ru: "Синий вирус защищён прозрачным круглым щитом: первый тап снимает щит, второй уничтожает вирус.", en: "A blue virus has a transparent circular shield: the first tap breaks it and the second removes the virus." },
     rules: [
-      { ru: "Карантин подходит для обычных, быстрых и скрытых вирусов.", en: "Quarantine handles normal, fast, and stealth viruses." },
-      { ru: "Пробой брони применяется только к бронированным вирусам.", en: "Armor breaker is only for armored viruses." },
+      { ru: "Обычные, быстрые и скрытые вирусы удаляются одним нажатием.", en: "Normal, fast, and stealth viruses are removed with one tap." },
+      { ru: "Бронированный вирус требует двух нажатий по тому же узлу.", en: "An armored virus needs two taps on the same node." },
       { ru: "Обычные файлы тоже могут вспыхивать; проверяйте значок и подпись. Ошибка: −1 очко.", en: "Normal files may also flash; check the icon and label. A mistake costs 1 point." },
     ],
   },
@@ -93,10 +93,10 @@ export const MINIGAME_BRIEFINGS: Record<string, MinigameBriefing> = {
       ru: "Выбирайте указанное количество чисел с общей суммой ровно 100.",
       en: "Select the required number of values whose total is exactly 100." },
     controls: { ru: "Нажимайте карточки чисел; повторное нажатие снимает выбор.", en: "Tap number cards; tap again to deselect." },
-    success: { ru: "Соберите две пары и три тройки с суммой ровно 100.", en: "Build two pairs and three triples totaling exactly 100." },
+    success: { ru: "На лёгком уровне соберите три пары и две тройки с суммой ровно 100.", en: "On Easy, build three pairs and two triples totaling exactly 100." },
     warning: { ru: "Количество выбранных карточек ограничено условием текущего раунда.", en: "The current round limits how many cards can be selected." },
     rules: [
-      { ru: "Сначала будут две пары, затем три комбинации из трёх чисел.", en: "You will solve two pairs followed by three three-number combinations." },
+      { ru: "На лёгком уровне сначала будут три пары, затем две комбинации из трёх чисел.", en: "On Easy, you solve three pairs followed by two three-number combinations." },
       { ru: "Текущая сумма отображается над полем.", en: "Your current total is shown above the board." },
       { ru: "Неверная полная комбинация сбрасывает только текущий выбор.", en: "A wrong full combination resets only the current selection." },
     ],
@@ -117,7 +117,7 @@ export const MINIGAME_BRIEFINGS: Record<string, MinigameBriefing> = {
     title: { ru: "Маршрутизация пакетов", en: "Packet routing" },
     objective: { ru: "Соберите непрерывный маршрут от источника до приёмника.", en: "Build a continuous route from source to destination." },
     controls: { ru: "Каждое нажатие поворачивает узел на 90 градусов.", en: "Each tap rotates a node by 90 degrees." },
-    success: { ru: "Соедините левый вход с правым выходом за 120 секунд.", en: "Connect the left input to the right output within 120 seconds." },
+    success: { ru: "Соедините левый вход с правым выходом за время, указанное на экране.", en: "Connect the left input to the right output within the time shown on screen." },
     warning: { ru: "Зелёный цвет показывает только уже подключённую часть, а не готовое решение.", en: "Green shows only the currently powered section, not the solution." },
     rules: [
       { ru: "Нажатие поворачивает выбранный узел.", en: "Tap a node to rotate it." },
@@ -142,7 +142,7 @@ export const MINIGAME_BRIEFINGS: Record<string, MinigameBriefing> = {
     objective: { ru: "Сбалансируйте четыре сектора на четырёх этапах и удержите стабильность.", en: "Balance four sectors across four stages and hold the grid stable." },
     controls: { ru: "Распределяйте мощность четырьмя ползунками и следите за общей нагрузкой.", en: "Allocate power with four sliders while watching total load." },
     success: { ru: "Пройдите четыре этапа: попадите в диапазон мощности, закройте запросы и выровняйте контуры.", en: "Clear four stages by hitting the load range, meeting demands, and balancing both circuits." },
-    warning: { ru: "Избыток сектора выше 4 единиц, неверный общий диапазон или перекос контуров нарушают стабильность.", en: "More than 4 excess units, the wrong total range, or circuit imbalance breaks stability." },
+    warning: { ru: "Допустимый избыток и перекос контуров показаны на экране и зависят от сложности матча.", en: "Allowed excess and circuit imbalance are shown on screen and depend on match difficulty." },
     rules: [
       { ru: "Каждый сектор должен получить не меньше своего запроса.", en: "Every sector must receive at least its demand." },
       { ru: "Сильный избыток и общий расход выше 100 считаются перегрузкой.", en: "Large excess and a total above 100 count as overload." },
