@@ -108,12 +108,7 @@
   function getRoomLink(): string {
     if ($lobbyStore == null) return "";
 
-    return (
-      window.location.origin +
-      `/join?code=${$lobbyStore.id}&creator=${encodeURIComponent(
-        $lobbyStore.creator
-      )}`
-    );
+    return `${window.location.origin}/join?code=${$lobbyStore.id}`;
   }
 
   async function copyInviteLink() {

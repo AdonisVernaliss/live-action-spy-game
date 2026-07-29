@@ -231,6 +231,26 @@ test("player interaction hold is neutral for every role", () => {
   assert.match(scan, /class:interaction-holding=\{interactionHolding\}/);
   assert.match(scan, /action: "beginSilentEliminationHold"/);
   assert.match(scan, /action: "silentKillPlayer"/);
+  assert.match(scan, /setPointerCapture\(event\.pointerId\)/);
+  assert.match(scan, /on:lostpointercapture=\{abortInteractionHold\}/);
+  assert.doesNotMatch(scan, /on:pointerleave=\{abortInteractionHold\}/);
+});
+
+test("an invitation restores the matching saved session and keeps a clean URL", () => {
+  const join = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "join", "+page.svelte"),
+    "utf8"
+  );
+  const lobby = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "lobby", "+page.svelte"),
+    "utf8"
+  );
+
+  assert.match(join, /gameInfo\.lobbyId !== joinCode/);
+  assert.match(join, /restoreSavedSessionForLobby\(\)/);
+  assert.match(join, /socket\.emit\("reconnect", gameInfo\)/);
+  assert.match(lobby, /\/join\?code=\$\{\$lobbyStore\.id\}/);
+  assert.doesNotMatch(lobby, /creator=\$\{encodeURIComponent/);
 });
 
 test("minigame onboarding explains advanced mechanics without splitting long titles", () => {

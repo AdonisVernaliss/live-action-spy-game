@@ -98,6 +98,7 @@
   let interactionHoldCompleted = false;
   let interactionHoldTimer: ReturnType<typeof setTimeout> | null = null;
   let interactionHoldAttempt = 0;
+  let interactionPointerId: number | null = null;
   let interactionHoldBegin: ReturnType<typeof emitGameAction> | null = null;
   let renderedLanguage = $language;
 
@@ -811,10 +812,19 @@
     return action?.kind === "playerSync" || action?.kind === "playerInteraction";
   }
 
-  function startInteractionHold() {
+  function startInteractionHold(event: PointerEvent) {
     if (!isNeutralPlayerInteraction(pendingAction)) return;
     const targetColor = silentTargetFor(pendingAction);
-    if (actionInProgress || interactionHolding) return;
+    if (actionInProgress || interactionHolding || interactionPointerId != null) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+
+    interactionPointerId = event.pointerId;
+    const button = event.currentTarget as HTMLButtonElement;
+    try {
+      button.setPointerCapture(event.pointerId);
+    } catch {
+      // Older Safari versions may reject capture while still delivering the tap.
+    }
 
     const attempt = ++interactionHoldAttempt;
     interactionHolding = true;
@@ -840,6 +850,7 @@
         !beginResult.success
       ) {
         interactionHolding = false;
+        interactionPointerId = null;
         interactionHoldBegin = null;
         return;
       }
@@ -850,6 +861,7 @@
         targetColor,
       });
       interactionHolding = false;
+      interactionPointerId = null;
       interactionHoldTimer = null;
       interactionHoldBegin = null;
       if (result.success) gotoReplace("/game");
@@ -857,8 +869,10 @@
     }, SILENT_KILL_HOLD_MS);
   }
 
-  async function finishInteractionTap() {
+  async function finishInteractionTap(event: PointerEvent) {
     if (!interactionHolding) return;
+    if (interactionPointerId !== event.pointerId) return;
+    interactionPointerId = null;
     const attempt = interactionHoldAttempt;
     const holdCompleted = interactionHoldCompleted;
     interactionHolding = false;
@@ -890,6 +904,7 @@
 
   async function abortInteractionHold() {
     if (!interactionHolding) return;
+    interactionPointerId = null;
     interactionHolding = false;
     interactionHoldAttempt += 1;
     if (interactionHoldTimer != null) clearTimeout(interactionHoldTimer);
@@ -1031,7 +1046,7 @@
             on:pointerdown|preventDefault={startInteractionHold}
             on:pointerup|preventDefault={finishInteractionTap}
             on:pointercancel={abortInteractionHold}
-            on:pointerleave={abortInteractionHold}
+            on:lostpointercapture={abortInteractionHold}
             on:keydown={handleMaskedKeydown}
             on:click|preventDefault
             on:contextmenu|preventDefault
@@ -1165,7 +1180,7 @@
     line-height: 1.2;
     font-weight: 800;
     overflow-wrap: anywhere;
-    touch-action: manipulation;
+    touch-action: none;
     user-select: none;
     -webkit-touch-callout: none;
   }

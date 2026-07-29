@@ -18,6 +18,76 @@
   let error = "";
   let creator = "";
   let joining = false;
+  let restoringSession = false;
+
+  function navigateAfterReconnect(lobby: any, color: Color) {
+    const player = lobby.players?.[color];
+    if (player?.isHostOnly) {
+      if (lobby.status.state === "settingRooms") gotoReplace("/setuprooms");
+      else if (lobby.status.state === "inLobby") gotoReplace("/lobby");
+      else gotoReplace("/admin");
+      return;
+    }
+
+    switch (lobby.status.state) {
+      case "settingRooms":
+        gotoReplace(player?.name === lobby.creator ? "/setuprooms" : "/lobby");
+        break;
+      case "inLobby": gotoReplace("/lobby"); break;
+      case "roleExplanation": gotoReplace("/role"); break;
+      case "meetingCalled": gotoReplace("/meetingcall"); break;
+      case "meeting": gotoReplace("/vote"); break;
+      case "voteResultAnnounced": gotoReplace("/voteover"); break;
+      case "gameEnded": gotoReplace("/gameover"); break;
+      case "started":
+        if (lobby.virusScan?.state === "active") gotoReplace("/dontmove");
+        else if (["waiting", "incoming", "active"].includes(lobby.playerSync?.state)) gotoReplace("/sync");
+        else gotoReplace(player?.status === "alive" ? "/game" : player?.status === "dead" ? "/killed" : "/dead");
+        break;
+      default: gotoReplace("/");
+    }
+  }
+
+  function restoreSavedSessionForLobby() {
+    const saved = localStorage.getItem("gameInfo");
+    if (saved == null) return false;
+
+    let gameInfo: { playerId: string; lobbyId: string; color: Color };
+    try {
+      gameInfo = JSON.parse(saved);
+      if (!gameInfo.playerId || !gameInfo.lobbyId || !gameInfo.color) return false;
+    } catch {
+      return false;
+    }
+    if (gameInfo.lobbyId !== joinCode) return false;
+
+    restoringSession = true;
+    joining = true;
+    error = "";
+
+    socket.once("reconnected", ({ success, lobby, color }: {
+      success: boolean;
+      lobby: any;
+      color: Color;
+    }) => {
+      restoringSession = false;
+      if (!success) {
+        localStorage.removeItem("gameInfo");
+        localStorage.removeItem("currentTaskNumber");
+        localStorage.removeItem("currentTaskTag");
+        joining = false;
+        error = $t("start.savedGone");
+        return;
+      }
+
+      playerColorStore.set(color);
+      lobbyStore.set(lobby);
+      navigateAfterReconnect(lobby, color);
+    });
+
+    socket.emit("reconnect", gameInfo);
+    return true;
+  }
 
   function joinLobby() {
     const name = playerName.trim();
@@ -92,6 +162,8 @@
       }
     );
 
+    restoreSavedSessionForLobby();
+
     return () => {
       socket.off("error");
       socket.off("joinedLobby");
@@ -107,31 +179,42 @@
       <div class="join-header">
         <h1>{$t("join.title")}</h1>
 
-        {#if creator}
+        {#if restoringSession}
+          <p>{$t("join.restoring")}</p>
+        {:else if creator}
           <p>{$t("join.byHost", { creator })}</p>
         {:else}
           <p>{$t("join.subtitle")}</p>
         {/if}
       </div>
 
-      <div class="name-section">
-        <NameInput bind:playerName />
+      {#if restoringSession}
+        <div class="restore-box" role="status">
+          <span class="session-spinner" aria-hidden="true"></span>
+          <strong>{$t("join.restoring")}</strong>
+        </div>
+      {:else}
+        <div class="name-section">
+          <NameInput bind:playerName />
 
-        <p class:invisible={error === ""} class="error-text">
-          {localizeServerMessage(error, $language)}&nbsp;
-        </p>
-      </div>
+          <p class:invisible={error === ""} class="error-text">
+            {localizeServerMessage(error, $language)}&nbsp;
+          </p>
+        </div>
+      {/if}
 
       <div class="code-box">
         <span>{$t("join.code")}</span>
         <strong>{joinCode}</strong>
       </div>
 
-      <div class="main-action">
-        <MainButton disabled={joining} on:click={joinLobby}>
-          {joining ? $t("join.connecting") : $t("join.action")}
-        </MainButton>
-      </div>
+      {#if !restoringSession}
+        <div class="main-action">
+          <MainButton disabled={joining} on:click={joinLobby}>
+            {joining ? $t("join.connecting") : $t("join.action")}
+          </MainButton>
+        </div>
+      {/if}
     </section>
   {:else}
     <div class="unsupported-box">
@@ -192,6 +275,32 @@
     align-items: center;
     text-align: center;
     margin-top: 8px;
+  }
+
+  .restore-box {
+    margin: 8px 0 4px;
+    padding: 18px;
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    border: 1px solid rgba(74, 222, 128, 0.32);
+    border-radius: 18px;
+    background: rgba(34, 197, 94, 0.1);
+    color: white;
+    text-align: center;
+  }
+
+  .session-spinner {
+    width: 34px;
+    height: 34px;
+    border: 3px solid rgba(134, 239, 172, 0.2);
+    border-top-color: #86efac;
+    border-radius: 50%;
+    animation: session-spin 0.85s linear infinite;
+  }
+
+  @keyframes session-spin {
+    to { transform: rotate(360deg); }
   }
 
   .error-text {

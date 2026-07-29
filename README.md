@@ -573,7 +573,7 @@ Set `ADMIN_SECRET` in the root `.env`, restart the server, and enter the same va
 <details>
 <summary><strong>The server restarted during a match</strong></summary>
 
-The server writes runtime lobby snapshots to `data/lobbies.json` and attempts to restore them on startup. Players should reopen the same public address and let their saved browser session reconnect. Do not delete browser storage or the runtime snapshot while attempting recovery.
+The server writes runtime lobby snapshots to `data/lobbies.json` and attempts to restore them on startup. Players can reopen the same public address or the same lobby invitation; the join page restores a matching saved browser session before showing the nickname form. Do not delete browser storage or the runtime snapshot while attempting recovery.
 
 </details>
 
