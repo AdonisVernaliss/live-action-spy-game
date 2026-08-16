@@ -1,5 +1,6 @@
 <script lang="ts">
   import ScanButton from "$lib/ScanButton.svelte";
+  import { buildInAppScanUrl } from "$lib/scanTag.js";
   import TaskBar from "$lib/TaskBar.svelte";
   import { getAgentPanelDragState } from "$lib/agentPanelSwipe";
   import { COLORS } from "$lib/consts";
@@ -14,15 +15,13 @@
   import { emitGameAction, getSocketIO } from "$lib/websocket";
   import { onMount, tick } from "svelte";
   import {
-    FIREWALL_COOLDOWN,
-    FIREWALL_FIX_TIME,
+    FIREWALL_SCAN_WINDOW_MS,
+    GAME_DIFFICULTY_SETTINGS,
     HACK_COOLDOWN,
     TASKS,
-    VIRUS_SCAN_COOLDOWN,
   } from "../../../server/consts";
   import { language, t } from "$lib/i18n";
   import { localizeLocationName } from "$lib/locationSetup";
-  import type { Player } from "$lib/types";
 
   let bi = (ru: string, _en: string) => ru;
   $: bi = (ru: string, en: string) => ($language === "en" ? en : ru);
@@ -30,6 +29,8 @@
     $playerStore?.role.name === "impostor"
       ? Math.max(0, $playerStore.role.sabotageCooldown)
       : 0;
+  $: sabotageTimings =
+    GAME_DIFFICULTY_SETTINGS[$lobbyStore?.difficulty ?? "easy"];
 
   let mainDiv: HTMLDivElement;
   let taskContentDiv: HTMLDivElement;
@@ -46,30 +47,7 @@
   let panelDragging = false;
   let suppressTaskPressUntil = 0;
   let suppressPanelClickUntil = 0;
-  let wallClock = Date.now();
-  let repairClockStartedAt = Date.now();
-  let repairInitialRemainingMs = 0;
-  let lastRepairSnapshot: Player["currentlyDoing"] | null = null;
-
-  $: repairSnapshot = $playerStore?.currentlyDoing ?? null;
-  $: if (repairSnapshot !== lastRepairSnapshot) {
-    lastRepairSnapshot = repairSnapshot;
-    if (repairSnapshot?.activity === "fixFirewall") {
-      repairClockStartedAt = Date.now();
-      repairInitialRemainingMs = repairSnapshot.readyInMs;
-    }
-  }
-
-  $: firewallRepairSecondsLeft =
-    $playerStore?.currentlyDoing.activity === "fixFirewall"
-      ? Math.max(
-          0,
-          Math.ceil(
-            (repairInitialRemainingMs - (wallClock - repairClockStartedAt)) /
-              1000
-          )
-        )
-      : 0;
+  let acceptingPlayerSync = false;
 
   $: if ($playerStore?.role.name !== "impostor" && impostorScreen) {
     settleAgentPanel(false);
@@ -224,13 +202,7 @@
       return;
     }
 
-    if ($playerStore.currentlyDoing.activity !== "fixFirewall") {
-      emitGameAction({ action: "clearCurrentActivity" });
-    }
-
-    const clockInterval = window.setInterval(() => {
-      if (!$lobbyStore?.pause?.active) wallClock = Date.now();
-    }, 250);
+    emitGameAction({ action: "clearCurrentActivity" });
 
     const resizeObserver = new ResizeObserver(() => {
       panelHeight = Math.max(1, mainDiv?.clientHeight || window.innerHeight);
@@ -252,7 +224,6 @@
     });
 
     return () => {
-      window.clearInterval(clockInterval);
       resizeObserver.disconnect();
       mainDiv.removeEventListener("click", suppressClickAfterDrag, true);
       io.off("virusScan");
@@ -314,9 +285,23 @@
     }
   }
 
-  function handleScanned(contents: string) {
+  function handleScanned(contents: string, method: "qr" | "nfc") {
     devNotiStore.set("Scanned contents " + contents);
-    gotoReplace(`/scan?tag=${encodeURIComponent(contents)}`);
+    gotoReplace(buildInAppScanUrl(contents, method));
+  }
+
+  async function acceptIncomingPlayerSync() {
+    const incoming = $lobbyStore?.playerSync;
+    if (acceptingPlayerSync || incoming?.state !== "incoming") return;
+
+    acceptingPlayerSync = true;
+    const result = await emitGameAction({
+      action: "requestPlayerSync",
+      targetColor: incoming.partnerColor,
+      mode: "sync",
+    });
+    acceptingPlayerSync = false;
+    if (result.success) gotoReplace("/sync");
   }
 </script>
 
@@ -350,7 +335,7 @@
           class:incoming={$lobbyStore.playerSync?.state === "incoming"}
         >
           <div class="sync-task-heading">
-            <span>{bi("ОБЯЗАТЕЛЬНЫЙ КАНАЛ", "REQUIRED CHANNEL")}</span>
+            <span>{bi("СИНХРОНИЗАЦИЯ", "SYNCHRONIZATION")}</span>
             <strong>{$playerStore.syncTask?.completed ? "100%" : "0%"}</strong>
           </div>
 
@@ -362,41 +347,29 @@
                 `${$lobbyStore.playerSync.partnerName} is waiting for your reverse scan. Approach and scan this player's tag.`
               )}
             </p>
+            <button
+              type="button"
+              class="sync-accept-button"
+              disabled={acceptingPlayerSync}
+              on:click={acceptIncomingPlayerSync}
+            >
+              {acceptingPlayerSync
+                ? bi("Подключение…", "Connecting…")
+                : bi("Принять запрос", "Accept request")}
+            </button>
           {:else if $playerStore.syncTask?.completed}
             <b>{bi("Синхронизация выполнена", "Synchronization complete")}</b>
-            <p>{bi("Личные задания разблокированы.", "Personal tasks are unlocked.")}</p>
+            <p>{bi("Продолжайте задания в любом порядке.", "Continue tasks in any order.")}</p>
           {:else}
             <b>{bi("Синхронизируйтесь с другим игроком", "Synchronize with another player")}</b>
             <p>
               {bi(
-                "Отсканируйте метки друг друга и оставайтесь рядом до заполнения 15-секундной шкалы. До этого личные задания заблокированы.",
-                "Scan each other's tags and stay together until the 15-second bar fills. Personal tasks remain locked until then."
+                "Выполните взаимное сканирование в любой момент раунда — до, между или после заданий.",
+                "Complete the mutual scan at any point in the round—before, between, or after tasks."
               )}
             </p>
           {/if}
         </section>
-
-        {#if $playerStore.currentlyDoing.activity === "fixFirewall"}
-          <section class="firewall-repair-card" class:ready={firewallRepairSecondsLeft === 0}>
-            <span>{bi("ВОССТАНОВЛЕНИЕ ЗАЩИТЫ", "FIREWALL RECOVERY")}</span>
-            <strong>
-              {firewallRepairSecondsLeft > 0
-                ? bi(`${firewallRepairSecondsLeft} сек.`, `${firewallRepairSecondsLeft}s`)
-                : bi("ГОТОВО", "READY")}
-            </strong>
-            <p>
-              {firewallRepairSecondsLeft > 0
-                ? bi(
-                    `Оставайтесь у терминала ${$playerStore.currentlyDoing.number + 1}. После отсчёта снова отсканируйте эту же NFC-метку или QR-код.`,
-                    `Stay at terminal ${$playerStore.currentlyDoing.number + 1}. When the countdown ends, scan the same NFC tag or QR code again.`
-                  )
-                : bi(
-                    "Повторно отсканируйте этот терминал, чтобы подтвердить ремонт.",
-                    "Scan this terminal again to confirm the repair."
-                  )}
-            </p>
-          </section>
-        {/if}
 
         <p class="text-lg mt-8">{$t("game.tasks")}</p>
 
@@ -465,7 +438,10 @@
         {/if}
       </div>
       <div class="scanner-dock self-center">
-        <ScanButton on:scanned={({ detail }) => handleScanned(detail.result)} />
+        <ScanButton
+          mode={$lobbyStore.scanMode}
+          on:scanned={({ detail }) => handleScanned(detail.result, detail.method)}
+        />
       </div>
     </div>
 
@@ -574,7 +550,7 @@
               <span class="ability-action-heading">
                 <strong>{$t("game.firewall")}</strong>
                 <small>
-                  {$t("game.cooldown", { seconds: FIREWALL_COOLDOWN })}
+                  {$t("game.cooldown", { seconds: sabotageTimings.firewallCooldown })}
                 </small>
               </span>
               <span class="ability-description">
@@ -587,7 +563,8 @@
                     $lobbyStore.activities["firewallbutton2"].room,
                     $language
                   ),
-                  seconds: FIREWALL_FIX_TIME,
+                  seconds: sabotageTimings.firewallTime,
+                  windowSeconds: FIREWALL_SCAN_WINDOW_MS / 1000,
                 })}
               </span>
             </button>
@@ -609,7 +586,7 @@
               <span class="ability-action-heading">
                 <strong>{$t("game.virus")}</strong>
                 <small>
-                  {$t("game.cooldown", { seconds: VIRUS_SCAN_COOLDOWN })}
+                  {$t("game.cooldown", { seconds: sabotageTimings.virusCooldown })}
                 </small>
               </span>
               <span class="ability-description">
@@ -827,40 +804,21 @@
     line-height: 1.4;
   }
 
-  .firewall-repair-card {
+  .sync-accept-button {
+    width: 100%;
     margin-top: 12px;
-    padding: 14px;
-    border: 1px solid rgba(250, 204, 21, 0.52);
-    border-radius: 16px;
-    background: rgba(113, 63, 18, 0.24);
+    padding: 11px 14px;
+    border: 1px solid rgba(250, 204, 21, 0.62);
+    border-radius: 12px;
+    background: rgba(250, 204, 21, 0.16);
+    color: #fef08a;
+    font-size: 13px;
+    font-weight: 900;
   }
 
-  .firewall-repair-card.ready {
-    border-color: rgba(74, 222, 128, 0.55);
-    background: rgba(20, 83, 45, 0.24);
-  }
-
-  .firewall-repair-card span {
-    display: block;
-    color: #fde68a;
-    font-size: 10px;
-    font-weight: 950;
-    letter-spacing: 0.1em;
-  }
-
-  .firewall-repair-card.ready span { color: #86efac; }
-
-  .firewall-repair-card strong {
-    display: block;
-    margin-top: 6px;
-    font-size: 20px;
-  }
-
-  .firewall-repair-card p {
-    margin: 5px 0 0;
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 12px;
-    line-height: 1.45;
+  .sync-accept-button:disabled {
+    cursor: wait;
+    opacity: 0.62;
   }
 
   @keyframes sync-request-pulse {

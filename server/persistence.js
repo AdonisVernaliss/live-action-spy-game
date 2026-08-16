@@ -43,11 +43,11 @@ export function scheduleLobbyStateWrite(lobbies) {
 }
 
 export function flushLobbyStateWrite(lobbies = null) {
-  if (!persistenceEnabled) return;
+  if (!persistenceEnabled) return true;
   if (lobbies != null) {
     pendingState = { version: 1, savedAt: new Date().toISOString(), lobbies };
   }
-  if (pendingState == null) return;
+  if (pendingState == null) return true;
 
   if (writeTimer != null) {
     clearTimeout(writeTimer);
@@ -59,8 +59,10 @@ export function flushLobbyStateWrite(lobbies = null) {
     fs.writeFileSync(temporaryStateFile, JSON.stringify(pendingState, null, 2));
     fs.renameSync(temporaryStateFile, stateFile);
     pendingState = null;
+    return true;
   } catch (error) {
     console.error(`Could not save ${stateFile}:`, error);
+    return false;
   }
 }
 

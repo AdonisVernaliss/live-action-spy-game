@@ -8,7 +8,16 @@
   import type { Socket } from "socket.io-client";
   import type { Color } from "$lib/types";
   import { language, localizeServerMessage } from "$lib/i18n";
-  import { SILENT_KILL_HOLD_MS } from "../../../server/consts";
+  import {
+    AUXILIARY_SESSION_KEY,
+    isReversePlayerSyncConfirmation,
+    reconnectScanSession,
+    scanRouteUsesAuxiliarySession,
+  } from "$lib/sessionReconnect";
+  import {
+    SILENT_KILL_CLIENT_HOLD_MS,
+    scanModeAllows,
+  } from "../../../server/consts";
 
   type ScanKind = "meeting" | "task" | "player" | "firewall" | "unknown";
   type ScanSource = "qr" | "nfc" | null;
@@ -65,14 +74,7 @@
         silentTargetColor?: Color;
       }
     | {
-        kind: "firewallStart";
-        title: string;
-        description: string;
-        primaryLabel: string;
-        number: number;
-      }
-    | {
-        kind: "firewallFinish";
+        kind: "firewallScan";
         title: string;
         description: string;
         primaryLabel: string;
@@ -85,12 +87,14 @@
   let kind: ScanKind = "unknown";
   let value = "";
   let scanSource: ScanSource = null;
+  let effectiveScanMethod: "qr" | "nfc" = "qr";
 
   let loading = true;
   let sessionReady = false;
   let error = "";
   let successMessage = "";
   let preflightRecorded = false;
+  let reconnectTimedOut = false;
 
   let pendingAction: PendingAction | null = null;
   let actionInProgress = false;
@@ -126,37 +130,18 @@
     socket = getSocketIO();
 
     tag = $page.url.searchParams.get("tag") || "";
+    const scanContext = $page.url.searchParams.get("context");
+    if (scanRouteUsesAuxiliarySession(scanContext)) {
+      sessionStorage.setItem(AUXILIARY_SESSION_KEY, "scan");
+    } else {
+      sessionStorage.removeItem(AUXILIARY_SESSION_KEY);
+    }
     const source = $page.url.searchParams.get("source");
     scanSource = source === "qr" || source === "nfc" ? source : null;
+    effectiveScanMethod = scanSource ?? "qr";
     parseTag();
 
-    if ($lobbyStore != null && $playerStore != null) {
-        sessionReady = true;
-        loading = false;
-        if (await recordPreflightCheck()) return;
-        prepareScanAction();
-        return;
-    }
-
-    await reconnectFromLocalStorage();
-
-    // Give Svelte stores time to update playerStore after lobbyStore/playerColorStore are set.
-    await tick();
-    await tick();
-
-    sessionReady = $lobbyStore != null && $playerStore != null;
-    loading = false;
-
-    if (!sessionReady) {
-        error = bi(
-          "Активная игровая сессия не найдена. Сначала вернитесь в лобби.",
-          "Active game session not found. Return to the lobby first."
-        );
-        return;
-    }
-
-    if (await recordPreflightCheck()) return;
-    prepareScanAction();
+    await initializeScanSession();
     });
 
   onDestroy(() => {
@@ -240,60 +225,73 @@
     value = tag;
   }
 
-  function reconnectFromLocalStorage(): Promise<boolean> {
-    return new Promise((resolve) => {
-      const storedGameInfo = localStorage.getItem("gameInfo");
+  async function reconnectFromLocalStorage(): Promise<boolean> {
+    const storedGameInfo = localStorage.getItem("gameInfo");
+    if (storedGameInfo == null) return false;
 
-      if (storedGameInfo == null) {
-        resolve(false);
-        return;
+    let gameInfo: { playerId: string; lobbyId: string; color: Color };
+    try {
+      const parsed = JSON.parse(storedGameInfo);
+      if (
+        typeof parsed?.playerId !== "string" ||
+        typeof parsed?.lobbyId !== "string" ||
+        typeof parsed?.color !== "string"
+      ) {
+        throw new Error("Saved session is incomplete");
       }
+      gameInfo = parsed;
+    } catch {
+      localStorage.removeItem("gameInfo");
+      localStorage.removeItem("currentTaskNumber");
+      localStorage.removeItem("currentTaskTag");
+      return false;
+    }
 
-      let gameInfo: { playerId: string; lobbyId: string; color: Color };
-      try {
-        const parsed = JSON.parse(storedGameInfo);
-        if (
-          typeof parsed?.playerId !== "string" ||
-          typeof parsed?.lobbyId !== "string" ||
-          typeof parsed?.color !== "string"
-        ) {
-          throw new Error("Saved session is incomplete");
-        }
-        gameInfo = parsed;
-      } catch {
-        localStorage.removeItem("gameInfo");
-        localStorage.removeItem("currentTaskNumber");
-        localStorage.removeItem("currentTaskTag");
-        resolve(false);
-        return;
-      }
+    const result = await reconnectScanSession(socket, gameInfo);
+    if (result.status === "success") {
+      playerColorStore.set(result.color);
+      lobbyStore.set(result.lobby);
+      return true;
+    }
+    if (result.status === "timeout") {
+      reconnectTimedOut = true;
+      return false;
+    }
 
-      const timeout = setTimeout(() => {
-        socket.off("reconnected", onReconnect);
-        resolve(false);
-      }, 1800);
+    localStorage.removeItem("gameInfo");
+    return false;
+  }
 
-      function onReconnect({ success, lobby, color }: any) {
-        clearTimeout(timeout);
+  async function initializeScanSession() {
+    loading = true;
+    error = "";
+    reconnectTimedOut = false;
 
-        if (success) {
-          playerColorStore.set(color);
-          lobbyStore.set(lobby);
-          resolve(true);
-        } else {
-          localStorage.removeItem("gameInfo");
-          resolve(false);
-        }
-      }
+    if ($lobbyStore == null || $playerStore == null) {
+      await reconnectFromLocalStorage();
+      // Derived stores update after lobbyStore and playerColorStore.
+      await tick();
+      await tick();
+    }
 
-      socket.once("reconnected", onReconnect);
+    sessionReady = $lobbyStore != null && $playerStore != null;
+    loading = false;
 
-      socket.emit("reconnect", {
-        color: gameInfo.color,
-        playerId: gameInfo.playerId,
-        lobbyId: gameInfo.lobbyId,
-      });
-    });
+    if (!sessionReady) {
+      error = reconnectTimedOut
+        ? bi(
+            "Связь с сервером ещё устанавливается. Повторите подключение — сохранённая игровая сессия не удалена.",
+            "The server connection is still starting. Retry — your saved game session was not removed."
+          )
+        : bi(
+            "Активная игровая сессия не найдена. Сначала вернитесь в лобби.",
+            "Active game session not found. Return to the lobby first."
+          );
+      return;
+    }
+
+    if (await recordPreflightCheck()) return;
+    prepareScanAction();
   }
 
   function prepareScanAction() {
@@ -305,6 +303,14 @@
       error = bi(
         "Активная игровая сессия не найдена. Сначала вернитесь в лобби.",
         "Active game session not found. Return to the lobby first."
+      );
+      return;
+    }
+
+    if (!scanModeAllows($lobbyStore.scanMode, effectiveScanMethod)) {
+      error = bi(
+        "Этот способ сканирования отключён ведущим для текущего лобби.",
+        "The host disabled this scanning method for the current lobby."
       );
       return;
     }
@@ -400,17 +406,6 @@
       error = bi(
         "Погибшие игроки не могут начинать задания.",
         "Dead players cannot start tasks."
-      );
-      return;
-    }
-
-    if (
-      $playerStore.syncTask?.required === true &&
-      $playerStore.syncTask.completed !== true
-    ) {
-      error = bi(
-        "Сначала выполните обязательную синхронизацию с другим игроком.",
-        "Complete the required synchronization with another player first."
       );
       return;
     }
@@ -578,7 +573,15 @@
         ? color
         : undefined;
 
-    if (targetPlayer.currentlyDoing.activity === "task") {
+    const isReverseConfirmation = isReversePlayerSyncConfirmation(
+      $lobbyStore.playerSync,
+      color
+    );
+
+    if (
+      !isReverseConfirmation &&
+      targetPlayer.currentlyDoing.activity === "task"
+    ) {
       pendingAction = {
         kind: "playerInteraction",
         title: bi("Игрок занят", "Player busy"),
@@ -592,7 +595,10 @@
       return;
     }
 
-    if (targetPlayer.currentlyDoing.activity !== "nothing") {
+    if (
+      !isReverseConfirmation &&
+      targetPlayer.currentlyDoing.activity !== "nothing"
+    ) {
       pendingAction = {
         kind: "playerInteraction",
         title: bi("Игрок занят", "Player busy"),
@@ -605,9 +611,6 @@
       return;
     }
 
-    const isReverseConfirmation =
-      $lobbyStore.playerSync?.state === "incoming" &&
-      $lobbyStore.playerSync.partnerColor === color;
     pendingAction = {
       kind: "playerSync",
       title: bi("Защищённая синхронизация", "Secure synchronization"),
@@ -658,44 +661,19 @@
       return;
     }
 
-    if (
-      $playerStore.currentlyDoing.activity !== "nothing" &&
-      $playerStore.currentlyDoing.activity !== "fixFirewall"
-    ) {
+    if ($playerStore.currentlyDoing.activity !== "nothing") {
       error = bi("Вы уже выполняете другое действие.", "Another action is already in progress.");
       return;
     }
 
-    if ($playerStore.currentlyDoing.activity === "fixFirewall") {
-      if ($playerStore.currentlyDoing.number !== firewallNumber) {
-        error = bi(
-          `Вы начали ремонт терминала ${$playerStore.currentlyDoing.number + 1}. Завершите его на той же точке.`,
-          `You started repairing terminal ${$playerStore.currentlyDoing.number + 1}. Finish at the same point.`
-        );
-        return;
-      }
-
-      pendingAction = {
-        kind: "firewallFinish",
-        title: bi("Терминал защиты", "Firewall terminal"),
-        description: bi(
-          `Подтвердите завершение ремонта терминала ${firewallNumber + 1}.`,
-          `Confirm completion of terminal ${firewallNumber + 1} repairs.`
-        ),
-        primaryLabel: bi("Завершить ремонт", "Finish repair"),
-        number: firewallNumber,
-      };
-      return;
-    }
-
     pendingAction = {
-      kind: "firewallStart",
+      kind: "firewallScan",
       title: bi("Терминал защиты", "Firewall terminal"),
       description: bi(
-        `Начать ремонт терминала ${firewallNumber + 1}.`,
-        `Start repairing terminal ${firewallNumber + 1}.`
+        `Подтвердите терминал ${firewallNumber + 1}. Вторую точку должен подтвердить другой игрок в течение пяти секунд.`,
+        `Confirm terminal ${firewallNumber + 1}. A different player must confirm the other point within five seconds.`
       ),
-      primaryLabel: bi("Начать ремонт", "Start repair"),
+      primaryLabel: bi("Подтвердить сканирование", "Confirm scan"),
       number: firewallNumber,
     };
   }
@@ -709,13 +687,19 @@
 
     switch (pendingAction.kind) {
       case "meetingCall":
-        if ((await emitGameAction({ action: "callMeeting" })).success) {
+        if ((await emitGameAction({
+          action: "callMeeting",
+          scanMethod: effectiveScanMethod,
+        })).success) {
           gotoReplace("/meetingcall");
         } else actionInProgress = false;
         break;
 
       case "meetingEnter":
-        if ((await emitGameAction({ action: "enterMeeting" })).success) {
+        if ((await emitGameAction({
+          action: "enterMeeting",
+          scanMethod: effectiveScanMethod,
+        })).success) {
           gotoReplace("/awaitMeeting");
         } else actionInProgress = false;
         break;
@@ -728,6 +712,7 @@
           action: "startTask",
           taskNumber: pendingAction.taskNumber,
           taskTag: pendingAction.taskTag,
+          scanMethod: effectiveScanMethod,
         })).success) {
           localStorage.removeItem("currentTaskNumber");
           localStorage.removeItem("currentTaskTag");
@@ -752,6 +737,7 @@
           action: "requestPlayerSync",
           targetColor: pendingAction.targetColor,
           mode: "sync",
+          scanMethod: effectiveScanMethod,
         })).success) {
           actionInProgress = false;
         } else gotoReplace("/sync");
@@ -761,6 +747,7 @@
         if ((await emitGameAction({
           action: "reportDeadBody",
           bodyColor: pendingAction.bodyColor,
+          scanMethod: effectiveScanMethod,
         })).success) {
           gotoReplace("/meetingcall");
         } else actionInProgress = false;
@@ -770,29 +757,16 @@
         gotoReplace("/game");
         break;
 
-      case "firewallStart":
-        if (!(await emitGameAction({
-          action: "startFirewallFix",
-          number: pendingAction.number,
-        })).success) {
-          actionInProgress = false;
-          break;
-        }
-        gotoReplace("/game");
-        break;
-
-      case "firewallFinish": {
+      case "firewallScan": {
         const firewallResult = await emitGameAction({
-          action: "finishFirewallFix",
+          action: "scanFirewallTerminal",
           number: pendingAction.number,
+          scanMethod: effectiveScanMethod,
         });
         if (firewallResult.success) {
           gotoReplace("/game");
         } else {
-          error = `${localizeServerMessage(firewallResult.message, $language)} ${bi(
-            "Вернитесь в игру и повторно отсканируйте терминал после завершения отсчёта.",
-            "Return to the game and scan the terminal again after the countdown finishes."
-          )}`;
+          error = localizeServerMessage(firewallResult.message, $language);
           pendingAction = null;
           actionInProgress = false;
         }
@@ -834,6 +808,7 @@
       : emitGameAction({
           action: "beginSilentEliminationHold",
           targetColor,
+          scanMethod: effectiveScanMethod,
         });
 
     interactionHoldTimer = setTimeout(async () => {
@@ -859,6 +834,7 @@
       const result = await emitGameAction({
         action: "silentKillPlayer",
         targetColor,
+        scanMethod: effectiveScanMethod,
       });
       interactionHolding = false;
       interactionPointerId = null;
@@ -866,7 +842,7 @@
       interactionHoldBegin = null;
       if (result.success) gotoReplace("/game");
       else actionInProgress = false;
-    }, SILENT_KILL_HOLD_MS);
+    }, SILENT_KILL_CLIENT_HOLD_MS);
   }
 
   async function finishInteractionTap(event: PointerEvent) {
@@ -1023,7 +999,16 @@
       <p class="muted">{error}</p>
 
       <div class="actions">
-        <MainButton on:click={cancelAction}>{bi("Вернуться в игру", "Return to game")}</MainButton>
+        {#if reconnectTimedOut}
+          <MainButton on:click={initializeScanSession}>
+            {bi("Повторить подключение", "Retry connection")}
+          </MainButton>
+          <button class="secondary-button" on:click={cancelAction}>
+            {bi("Вернуться в игру", "Return to game")}
+          </button>
+        {:else}
+          <MainButton on:click={cancelAction}>{bi("Вернуться в игру", "Return to game")}</MainButton>
+        {/if}
       </div>
     </section>
   {:else if pendingAction}
@@ -1042,6 +1027,7 @@
             type="button"
             class="masked-main-button border border-green-600 disabled:text-gray-400 w-full"
             class:interaction-holding={interactionHolding}
+            style={`--interaction-hold-duration:${SILENT_KILL_CLIENT_HOLD_MS}ms`}
             disabled={actionInProgress}
             on:pointerdown|preventDefault={startInteractionHold}
             on:pointerup|preventDefault={finishInteractionTap}
@@ -1197,7 +1183,7 @@
       rgba(21, 128, 61, 0.88)
     );
     background-size: 220% 100%;
-    animation: neutral-hold 0.7s linear infinite;
+    animation: neutral-hold var(--interaction-hold-duration) linear infinite;
   }
 
   .secondary-button:active {

@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 import {
   ACTIVE_EFFECTS_BASE,
+  FIREWALL_SCAN_WINDOW_MS,
   GAME_DIFFICULTY_SETTINGS,
   EMERGENCY_MEETINGS_PER_PLAYER,
   MAX_PLAYERS,
@@ -15,7 +16,6 @@ import {
   SILENT_KILL_HOLD_MS,
   TASKS,
   TASK_PROGRESSION_VICTORY_AMOUNT,
-  TASK_PROGRESS_DISPLAY_THRESHOLD,
   TASK_STATION_LEASE_MS,
   TEST_MODE_MIN_PLAYERS,
   TEST_MODE_TIMERS,
@@ -25,6 +25,8 @@ import {
   VIRUS_SCAN_TIME,
   WIRETAP_CHECKPOINTS,
   normalizeGameDifficulty,
+  normalizeScanMode,
+  scanModeAllows,
 } from "./consts.js";
 import { io } from "./socketio.js";
 import { Player, randomPlayerColor } from "./player.js";
@@ -46,6 +48,7 @@ export class Lobby {
     creator,
     status,
     difficulty = "easy",
+    scanMode = "qr",
     pause = null,
     lastImpostorColors = [],
   }) {
@@ -54,6 +57,7 @@ export class Lobby {
     this.creator = creator;
     this.status = status;
     this.difficulty = normalizeGameDifficulty(difficulty);
+    this.scanMode = normalizeScanMode(scanMode);
     this.taskProgression = { real: 0, displayed: 0 };
     this.tasksToWin = 34;
     this.singleTaskProgressionAmount = TASK_PROGRESSION_VICTORY_AMOUNT / this.tasksToWin;
@@ -339,7 +343,7 @@ export class Lobby {
     this.#assignTasks();
     this.#assignRolesRandomly();
     this.#clearSilentEliminationHolds();
-    this.#configureTaskScaling();
+    this.recalculateTaskProgression({ allowVictory: false });
     const roleDisplaySeconds = this.testMode.enabled
       ? TEST_MODE_TIMERS.roleDisplay
       : ROLE_DISPLAY_SECS;
@@ -450,6 +454,7 @@ export class Lobby {
       return [false, "Ведущий не участвует в голосовании"];
     } else if (target != null) {
       target.status = "foundDead";
+      this.recalculateTaskProgression({ allowVictory: false });
       this.synchronize();
       return [true];
     } else {
@@ -561,6 +566,9 @@ export class Lobby {
       this.#endGame(victors, reason);
       return [true];
     }
+
+    this.recalculateTaskProgression();
+    if (this.status.state === "gameEnded") return [true];
 
     killer.role.killCooldown = this.testMode.enabled
       ? TEST_MODE_TIMERS.killCooldown
@@ -1116,6 +1124,9 @@ export class Lobby {
     if (method !== "qr" && method !== "nfc") {
       return [false, "Неизвестный способ проверки площадки"];
     }
+    if (!scanModeAllows(this.scanMode, method)) {
+      return [false, "Этот способ сканирования отключён для текущего лобби"];
+    }
 
     const checkedAt = new Date().toISOString();
     const current = this._preflightChecks[tag] ?? {};
@@ -1293,26 +1304,61 @@ export class Lobby {
     return true;
   }
 
-  // Increase the taskbar with the completion of a single task
-  // If the display value for the task bar is updated, it will happen after a random delay
-  increaseTaskBar() {
-    this.taskProgression.real += this.singleTaskProgressionAmount;
+  recalculateTaskProgression({ allowVictory = true } = {}) {
+    const crew = this.participatingPlayers().filter(
+      (player) => player.role.name === "crew"
+    );
+    const regularTasks = (player) =>
+      player.tasks.filter((task) => task.isExtraTask !== true);
+    const completed = crew.reduce(
+      (count, player) =>
+        count +
+        regularTasks(player).filter((task) => task.status === "completed").length,
+      0
+    );
+    const unfinishedForLivingCrew = crew.reduce(
+      (count, player) =>
+        count +
+        (player.status === "alive"
+          ? regularTasks(player).filter((task) => task.status !== "completed").length
+          : 0),
+      0
+    );
+    const effectiveTaskCount = completed + unfinishedForLivingCrew;
 
-    if (this.taskProgression.real > TASK_PROGRESSION_VICTORY_AMOUNT) {
-      this.taskProgression.real = TASK_PROGRESSION_VICTORY_AMOUNT;
-    }
-
+    this.tasksToWin = effectiveTaskCount;
+    this.singleTaskProgressionAmount =
+      effectiveTaskCount > 0
+        ? TASK_PROGRESSION_VICTORY_AMOUNT / effectiveTaskCount
+        : 0;
+    this.taskProgression.real =
+      effectiveTaskCount > 0
+        ? Math.min(
+            TASK_PROGRESSION_VICTORY_AMOUNT,
+            (completed / effectiveTaskCount) * TASK_PROGRESSION_VICTORY_AMOUNT
+          )
+        : 0;
     this.taskProgression.displayed = this.taskProgression.real;
 
     console.debug(
-      `Task progress increased: ${this.taskProgression.displayed.toFixed(2)}%`
+      `Task progress recalculated: ${completed}/${effectiveTaskCount} (${this.taskProgression.displayed.toFixed(2)}%)`
     );
 
-    this.synchronize();
-
-    if (this.taskProgression.real >= TASK_PROGRESSION_VICTORY_AMOUNT) {
-      return this.#endGame("crew", "Все задания выполнены");
+    if (
+      allowVictory &&
+      this.status.state === "started" &&
+      effectiveTaskCount > 0 &&
+      unfinishedForLivingCrew === 0
+    ) {
+      this.#endGame("crew", "Все доступные задания выполнены");
     }
+
+    return this.taskProgression.real;
+  }
+
+  increaseTaskBar() {
+    this.recalculateTaskProgression();
+    if (this.status.state !== "gameEnded") this.synchronize();
   }
 
   reconnectPlayer(color, id, client) {
@@ -1350,7 +1396,10 @@ export class Lobby {
     this.players[playerColor].connection = "disconnected";
     this.#clearPlayerSyncInteractionFor(playerColor);
     this.#clearSilentEliminationHoldFor(playerColor);
-    this.releaseTaskStationForPlayer(playerColor, { resetActivity: true });
+
+    // Mobile Safari can suspend and reconnect a tab while a minigame is open.
+    // Keep the task reservation through that transient disconnect; its lease
+    // timer still releases the point if the player never returns.
 
     const nConnectedPlayers = this.nConnectedPlayers();
 
@@ -1392,31 +1441,54 @@ export class Lobby {
     this._lobbyDeleteTimeout.unref?.();
   }
 
-  // `buttonNumber` is 0 or 1
-  pressFirewallButton(buttonNumber) {
+  // Two different players must scan the two physical terminals within one
+  // five-second window. A late second scan resets the whole attempt.
+  recordFirewallTerminalScan(playerColor, buttonNumber) {
     const breach = this.activeEffects.firewallBreach;
 
     if (breach == null) {
       return [false, "Активного взлома защиты нет"];
     }
 
-    if (buttonNumber === 0) {
-      breach.buttonsPressed.firewallbutton1 = true;
-    } else if (buttonNumber === 1) {
-      breach.buttonsPressed.firewallbutton2 = true;
-    } else {
+    const player = this.players[playerColor];
+    if (player == null || player.status !== "alive" || player.isHostOnly) {
+      return [false, "Терминал доступен только живому участнику"];
+    }
+
+    const terminal = buttonNumber === 0
+      ? "firewallbutton1"
+      : buttonNumber === 1
+        ? "firewallbutton2"
+        : null;
+    if (terminal == null) {
       return [false, `Invalid firewall button number: ${buttonNumber}`];
     }
+    const otherTerminal = terminal === "firewallbutton1"
+      ? "firewallbutton2"
+      : "firewallbutton1";
+    const now = Date.now();
+    const otherScan = breach.terminalScans[otherTerminal];
 
-    if (
-      breach.buttonsPressed.firewallbutton1 &&
-      breach.buttonsPressed.firewallbutton2
-    ) {
-      this.#endFirewallBreach();
+    if (otherScan == null) {
+      breach.terminalScans[terminal] = { playerColor, scannedAt: now };
+      this.synchronize();
+      return [true];
     }
 
-    this.synchronize();
+    if (otherScan.playerColor === playerColor) {
+      return [false, "Два терминала должны отсканировать разные игроки"];
+    }
 
+    if (now - otherScan.scannedAt > FIREWALL_SCAN_WINDOW_MS) {
+      breach.terminalScans.firewallbutton1 = null;
+      breach.terminalScans.firewallbutton2 = null;
+      this.synchronize();
+      return [false, "Пять секунд истекли. Оба игрока должны отсканировать точки заново"];
+    }
+
+    breach.terminalScans[terminal] = { playerColor, scannedAt: now };
+    this.#endFirewallBreach();
+    this.synchronize();
     return [true];
   }
 
@@ -1532,9 +1604,9 @@ export class Lobby {
     }
 
     this.activeEffects.firewallBreach = {
-      buttonsPressed: {
-        firewallbutton1: false,
-        firewallbutton2: false,
+      terminalScans: {
+        firewallbutton1: null,
+        firewallbutton2: null,
       },
       countDown: this.testMode.enabled
         ? TEST_MODE_TIMERS.firewall
@@ -1614,46 +1686,39 @@ export class Lobby {
     }
   }
 
-  // Returns the color the player that should be voted out, or `null` if no player is voted out.
-  // No player is voted out if at least half voted to skip, or if there is a tie.
+  // Returns the color that should be voted out, or `null` when skip wins or
+  // ties the leading candidate, or when candidate votes are tied.
   #determineVoteResult() {
     const { votes } = this.status;
-    const nTotalVotes = Object.values(votes).length;
-    // Every player that voted skip (`null`) or did not vote, counts as a skip vote
+    // A skipped or missing vote is a vote for ejecting nobody. It is never a
+    // pseudo-player that can appear as the ejection target.
     const nSkipVotes = Object.values(votes).filter(
       (vote) => vote === "skip" || vote === "noVote"
     ).length;
-
-    // At least half voted to skip, thus no one is voted out
-    if (nSkipVotes >= Math.ceil(nTotalVotes / 2)) {
-      console.log("Vote result: Skip");
-      return null;
-    }
-    // Else, tally the votes
-    let votedOutPlayer = null;
     const tally = {};
-    // Tally all the votes per player
+
     for (const vote of Object.values(votes)) {
-      if (vote === "noVote") continue;
+      if (vote === "noVote" || vote === "skip") continue;
       if (tally[vote] != null) tally[vote] += 1;
       else tally[vote] = 1;
     }
-    // Find the colors of the players with the highest number of votes
+
     let highestVotePlayers = [];
     let max = 0;
     for (const [color, count] of Object.entries(tally)) {
-      // We not only find the max; we also count every player
-      // that has this specific max to check for ties later
       if (count > max) {
         max = count;
         highestVotePlayers = [color];
       } else if (count === max) highestVotePlayers.push(color);
     }
 
-    // If only one player has the highest vote count, there are no ties and they are voted out.
-    if (highestVotePlayers.length === 1) {
-      votedOutPlayer = highestVotePlayers[0];
+    if (nSkipVotes >= max) {
+      console.log("Vote result: Skip");
+      return null;
     }
+
+    const votedOutPlayer =
+      highestVotePlayers.length === 1 ? highestVotePlayers[0] : null;
     console.log(
       `Vote result: ${votedOutPlayer == null ? "no one (tie or skip)" : votedOutPlayer}`
     );
@@ -1684,6 +1749,8 @@ export class Lobby {
         this.#endGame(victors, reason);
         return;
       }
+      this.recalculateTaskProgression();
+      if (this.status.state === "gameEnded") return;
     }
     for (const player of Object.values(this.players)) {
       if (player.status === "dead") player.status = "foundDead";
@@ -1844,6 +1911,41 @@ export class Lobby {
     return [true];
   }
 
+  adminTransferHost(color) {
+    if (this.status.state !== "settingRooms" && this.status.state !== "inLobby") {
+      return [false, "Ведущего можно сменить только до старта матча"];
+    }
+
+    const nextHost = this.players[color];
+    if (nextHost == null) return [false, "Игрок не найден"];
+    if (nextHost.name === this.creator) return [false, "Этот игрок уже ведущий"];
+    if (nextHost.isSimulated) return [false, "Симуляцию нельзя назначить ведущим"];
+    if (nextHost.connection !== "connected") {
+      return [false, "Ведущим можно назначить только подключённого игрока"];
+    }
+
+    const previousHost = Object.values(this.players).find(
+      (player) => player.name === this.creator
+    );
+    if (previousHost == null) return [false, "Текущий ведущий не найден"];
+
+    const previousHostOnly = previousHost.isHostOnly === true;
+    previousHost.isHostOnly = nextHost.isHostOnly === true;
+    nextHost.isHostOnly = previousHostOnly;
+    this.creator = nextHost.name;
+    if (this.status.readyPlayers != null) {
+      delete this.status.readyPlayers[previousHost.color];
+      delete this.status.readyPlayers[nextHost.color];
+    }
+    this.recordEvent(
+      "host_transferred",
+      `Ведущий изменён: ${previousHost.name} → ${nextHost.name}`
+    );
+    io.in(getHostAdminRoom(this.id)).socketsLeave(getHostAdminRoom(this.id));
+    this.synchronize();
+    return [true];
+  }
+
   adminSetPlayerStatus(color, status) {
     const player = this.players[color];
     if (player == null) return [false, "Игрок не найден"];
@@ -1856,6 +1958,7 @@ export class Lobby {
     this.releaseTaskStationForPlayer(color, { resetActivity: true });
     player.status = status;
     player.currentlyDoing = { activity: "nothing" };
+    this.recalculateTaskProgression({ allowVictory: false });
     if (
       status !== "alive" &&
       this.activeEffects.hacked?.affectedPlayers.includes(color)
@@ -1907,6 +2010,7 @@ export class Lobby {
             sabotageCooldown: 0,
           }
         : { name: "crew" };
+    this.recalculateTaskProgression({ allowVictory: false });
     this.recordEvent(
       "test_action",
       `Роль игрока ${player.name} изменена: ${roleName === "crew" ? "оперативник" : "внедрённый агент"}`
@@ -2107,6 +2211,18 @@ export class Lobby {
       return [false, "Прогресс можно имитировать только в тестовом режиме"];
     if (this.status.state !== "started") return [false, "Раунд не запущен"];
     if (this.pause.active) return [false, "Сначала продолжите игру"];
+    const task = this.participatingPlayers()
+      .filter((player) => player.role.name === "crew" && player.status === "alive")
+      .flatMap((player) => player.tasks)
+      .find(
+        (candidate) =>
+          candidate.isExtraTask !== true && candidate.status !== "completed"
+      );
+    if (task == null) return [false, "Нет доступного задания для имитации"];
+    task.status = "completed";
+    if (task.name === "wiretap") {
+      task.completedCheckpoints = [...WIRETAP_CHECKPOINTS];
+    }
     this.recordEvent("test_action", "Имитировано выполнение задания");
     this.increaseTaskBar();
     return [true];
@@ -2292,20 +2408,6 @@ export class Lobby {
     this._phaseInterval = null;
   }
 
-#configureTaskScaling() {
-  const crewCount = this.participatingPlayers().filter(
-    (p) => p.role.name === "crew"
-  ).length;
-
-  this.tasksToWin = Math.max(8, Math.round(crewCount * 3.2));
-  this.singleTaskProgressionAmount =
-    TASK_PROGRESSION_VICTORY_AMOUNT / this.tasksToWin;
-
-  console.debug(
-    `Task scaling configured: ${crewCount} crew, ${this.tasksToWin} tasks to win`
-  );
-}
-
 #assignRolesRandomly() {
   // The host-only creator stays outside the match; everyone else starts as crew.
   for (const player of Object.values(this.players)) {
@@ -2413,17 +2515,12 @@ export class Lobby {
         !gamePaused &&
         this.activeEffects.firewallBreach.countDown > 0
       ) {
-        const { buttonsPressed } = this.activeEffects.firewallBreach;
-        if (buttonsPressed.firewallbutton1 && buttonsPressed.firewallbutton2) {
-          this.#endFirewallBreach();
-        } else {
-          this.activeEffects.firewallBreach.countDown -= 1;
-          if (this.activeEffects.firewallBreach.countDown === 0) {
-            this.#endGame("impostor", "Защита не была восстановлена вовремя");
-            return;
-          }
-          sync = true;
+        this.activeEffects.firewallBreach.countDown -= 1;
+        if (this.activeEffects.firewallBreach.countDown === 0) {
+          this.#endGame("impostor", "Защита не была восстановлена вовремя");
+          return;
         }
+        sync = true;
       }
       if (
         this.activeEffects.hacked != null &&
@@ -2563,6 +2660,10 @@ export class Lobby {
   // Cancel all intervals and make sure synchronize events do not reach a client. To be used before lobby is deleted.
   destroy() {
     this._destroyed = true;
+    if (this._lobbyDeleteTimeout != null) {
+      clearTimeout(this._lobbyDeleteTimeout);
+      this._lobbyDeleteTimeout = null;
+    }
     this.#clearPlayerSyncInteractions();
     this.#clearSilentEliminationHolds();
     this.#removeIntervals();
@@ -2572,7 +2673,7 @@ export class Lobby {
 // Create lobby, return {lobby: lobby object, player: player object }
 export function createLobby(
   creatorName,
-  { hostParticipates = true, difficulty = "easy" } = {}
+  { hostParticipates = true, difficulty = "easy", scanMode = "qr" } = {}
 ) {
   const player = new Player({
     name: creatorName,
@@ -2586,6 +2687,7 @@ export function createLobby(
     players: { [player.color]: player },
     creator: creatorName,
     difficulty,
+    scanMode,
     status: { state: "settingRooms", readyPlayers: {} },
   });
   lobby.recordEvent(
@@ -2654,6 +2756,27 @@ export function joinLobby(lobbyId, playerName) {
 
 export function getLobby(lobbyId) {
   return lobbies[lobbyId];
+}
+
+export function hasActiveLobby() {
+  return Object.keys(lobbies).length > 0;
+}
+
+export function deleteLobby(lobbyId) {
+  const lobby = lobbies[lobbyId];
+  if (lobby == null) return [false, "Лобби не найдено"];
+
+  const remainingLobbies = Object.values(lobbies)
+    .filter((candidate) => candidate.id !== lobbyId)
+    .map((candidate) => candidate.serializePersistence());
+  if (!flushLobbyStateWrite(remainingLobbies)) {
+    return [false, "Не удалось надёжно удалить лобби"];
+  }
+
+  lobby.destroy();
+  delete lobbies[lobbyId];
+  broadcastAdminSnapshot();
+  return [true];
 }
 
 export function getAdminSnapshot() {
@@ -2731,6 +2854,7 @@ function restorePersistedLobbies() {
         creator: stored.creator,
         status: stored.status,
         difficulty: stored.difficulty,
+        scanMode: stored.scanMode,
         pause: stored.pause,
         lastImpostorColors: stored.lastImpostorColors,
       });
@@ -2739,7 +2863,25 @@ function restorePersistedLobbies() {
       lobby.singleTaskProgressionAmount =
         stored.singleTaskProgressionAmount ?? lobby.singleTaskProgressionAmount;
       lobby.activities = stored.activities ?? null;
+      const restoredAt = Date.now();
       lobby.activeEffects = stored.activeEffects ?? { ...ACTIVE_EFFECTS_BASE };
+      if (lobby.activeEffects.firewallBreach != null) {
+        const storedScans = lobby.activeEffects.firewallBreach.terminalScans;
+        const scanIsCurrent = (scan) =>
+          scan != null &&
+          typeof scan.playerColor === "string" &&
+          Number.isFinite(scan.scannedAt) &&
+          restoredAt - scan.scannedAt <= FIREWALL_SCAN_WINDOW_MS;
+        lobby.activeEffects.firewallBreach.terminalScans = {
+          firewallbutton1: scanIsCurrent(storedScans?.firewallbutton1)
+            ? storedScans.firewallbutton1
+            : null,
+          firewallbutton2: scanIsCurrent(storedScans?.firewallbutton2)
+            ? storedScans.firewallbutton2
+            : null,
+        };
+        delete lobby.activeEffects.firewallBreach.buttonsPressed;
+      }
       if (
         lobby.activeEffects.hacked != null &&
         (!Number.isFinite(lobby.activeEffects.hacked.countDown) ||
@@ -2756,7 +2898,7 @@ function restorePersistedLobbies() {
         stored.preflightChecks != null && typeof stored.preflightChecks === "object"
           ? stored.preflightChecks
           : {};
-      const restoredAt = Date.now();
+      lobby.recalculateTaskProgression({ allowVictory: false });
       const activeRemainingMs = Math.max(
         0,
         Number(stored.virusScanRemainingMs) || 0

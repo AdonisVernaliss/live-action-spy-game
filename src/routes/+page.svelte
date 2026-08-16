@@ -7,35 +7,58 @@
   import { deviceIsSupported, gotoReplace } from "$lib/util";
   import type { Socket } from "socket.io-client";
   import { lobbyStore, playerColorStore } from "$lib/stores";
-  import type { Color } from "$lib/types";
+  import type { Color, ScanMode } from "$lib/types";
   import { language, localizeServerMessage, t } from "$lib/i18n";
+  import { AUXILIARY_SESSION_KEY } from "$lib/sessionReconnect";
 
   type GameDifficulty = "easy" | "normal" | "hard";
 
   let deviceSupported = false;
 
   let playerName = "";
+  let hostSecret = "";
   let hostParticipates = false;
   let difficulty: GameDifficulty = "easy";
+  let scanMode: ScanMode = "qr";
   let error = "";
   let socket: Socket;
   let restoringSession = false;
 
   function createLobby() {
-    if (playerName.trim()) {
-      socket.emit("createLobby", {
+    error = "";
+    if (!playerName.trim()) {
+      error = "Введите ник";
+      return;
+    }
+    if (!hostSecret) {
+      error = "Введите секрет ведущего.";
+      return;
+    }
+
+    socket.emit(
+      "createLobby",
+      {
         name: playerName.trim(),
         hostParticipates,
         difficulty,
-      });
-    } else {
-      error = "Введите ник";
-    }
+        scanMode,
+        secret: hostSecret,
+      },
+      ({ success, message }: { success: boolean; message?: string }) => {
+        if (!success) error = message || "Не удалось создать лобби.";
+      }
+    );
   }
 
   function setDifficulty(level: string) {
     if (level === "easy" || level === "normal" || level === "hard") {
       difficulty = level;
+    }
+  }
+
+  function setScanMode(mode: string) {
+    if (mode === "qr" || mode === "nfc" || mode === "hybrid") {
+      scanMode = mode;
     }
   }
 
@@ -152,6 +175,7 @@
   }
 
   onMount(() => {
+    sessionStorage.removeItem(AUXILIARY_SESSION_KEY);
     deviceSupported = deviceIsSupported();
 
     if (!deviceSupported) return;
@@ -226,6 +250,18 @@
         <div class="name-section">
           <NameInput bind:playerName />
 
+          <label class="host-secret">
+            <span>{$t("start.secret.label")}</span>
+            <input
+              type="password"
+              bind:value={hostSecret}
+              autocomplete="off"
+              spellcheck="false"
+              placeholder={$t("start.secret.placeholder")}
+            />
+            <small>{$t("start.secret.hint")}</small>
+          </label>
+
           <fieldset class="host-mode-selector">
             <legend>{$t("start.mode.legend")}</legend>
 
@@ -275,6 +311,28 @@
                   <small>{$t(`start.difficulty.${level}Text`)}</small>
                 </span>
                 {#if level === "easy"}
+                  <em>{$t("start.mode.recommended")}</em>
+                {/if}
+              </label>
+            {/each}
+          </fieldset>
+
+          <fieldset class="scan-mode-selector">
+            <legend>{$t("start.scanMode.legend")}</legend>
+            {#each ["qr", "nfc", "hybrid"] as mode}
+              <label class:active={scanMode === mode}>
+                <input
+                  type="radio"
+                  name="scan-mode"
+                  value={mode}
+                  checked={scanMode === mode}
+                  on:change={() => setScanMode(mode)}
+                />
+                <span>
+                  <strong>{$t(`start.scanMode.${mode}`)}</strong>
+                  <small>{$t(`start.scanMode.${mode}Text`)}</small>
+                </span>
+                {#if mode === "qr"}
                   <em>{$t("start.mode.recommended")}</em>
                 {/if}
               </label>
@@ -386,7 +444,8 @@
   }
 
   .host-mode-selector,
-  .difficulty-selector {
+  .difficulty-selector,
+  .scan-mode-selector {
     width: 100%;
     margin: 20px 0 0;
     padding: 0;
@@ -396,8 +455,46 @@
     text-align: left;
   }
 
+  .host-secret {
+    width: 100%;
+    margin-top: 20px;
+    display: grid;
+    gap: 8px;
+    text-align: left;
+  }
+
+  .host-secret span {
+    color: rgba(255, 255, 255, 0.58);
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .host-secret input {
+    width: 100%;
+    padding: 12px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.06);
+    color: white;
+    font: inherit;
+  }
+
+  .host-secret input:focus {
+    border-color: rgba(74, 222, 128, 0.65);
+    outline: none;
+  }
+
+  .host-secret small {
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
   .host-mode-selector legend,
-  .difficulty-selector legend {
+  .difficulty-selector legend,
+  .scan-mode-selector legend {
     width: 100%;
     margin-bottom: 9px;
     color: rgba(255, 255, 255, 0.58);
@@ -408,7 +505,8 @@
   }
 
   .host-mode-selector label,
-  .difficulty-selector label {
+  .difficulty-selector label,
+  .scan-mode-selector label {
     min-width: 0;
     padding: 12px;
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -422,13 +520,15 @@
   }
 
   .host-mode-selector label.active,
-  .difficulty-selector label.active {
+  .difficulty-selector label.active,
+  .scan-mode-selector label.active {
     border-color: rgba(74, 222, 128, 0.5);
     background: rgba(34, 197, 94, 0.12);
   }
 
   .host-mode-selector input,
-  .difficulty-selector input {
+  .difficulty-selector input,
+  .scan-mode-selector input {
     width: 18px;
     height: 18px;
     margin: 0;
@@ -436,27 +536,31 @@
   }
 
   .host-mode-selector span,
-  .difficulty-selector span {
+  .difficulty-selector span,
+  .scan-mode-selector span {
     min-width: 0;
     display: grid;
     gap: 3px;
   }
 
   .host-mode-selector strong,
-  .difficulty-selector strong {
+  .difficulty-selector strong,
+  .scan-mode-selector strong {
     color: white;
     font-size: 13px;
   }
 
   .host-mode-selector small,
-  .difficulty-selector small {
+  .difficulty-selector small,
+  .scan-mode-selector small {
     color: rgba(255, 255, 255, 0.58);
     font-size: 11px;
     line-height: 1.35;
   }
 
   .host-mode-selector em,
-  .difficulty-selector em {
+  .difficulty-selector em,
+  .scan-mode-selector em {
     padding: 4px 6px;
     border-radius: 999px;
     background: rgba(74, 222, 128, 0.16);
@@ -509,12 +613,14 @@
 
   @media (max-width: 380px) {
     .host-mode-selector label,
-    .difficulty-selector label {
+    .difficulty-selector label,
+    .scan-mode-selector label {
       grid-template-columns: auto minmax(0, 1fr);
     }
 
     .host-mode-selector em,
-    .difficulty-selector em {
+    .difficulty-selector em,
+    .scan-mode-selector em {
       grid-column: 2;
       justify-self: start;
     }

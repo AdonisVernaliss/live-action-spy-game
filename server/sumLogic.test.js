@@ -5,8 +5,12 @@ import {
   getSumRoundPattern,
 } from "../src/lib/minigames/sumLogic.js";
 
-test("sum to one hundred stops after pairs and triples", () => {
-  assert.deepEqual(SUM_ROUND_PATTERN, [2, 2, 2, 3, 3]);
+test("easy sum to one hundred uses pairs in every round", () => {
+  assert.deepEqual(SUM_ROUND_PATTERN, [2, 2, 2, 2, 2]);
+  assert.deepEqual(getSumRoundPattern("easy"), [2, 2, 2, 2, 2]);
+});
+
+test("normal and hard sum rounds stop after triples", () => {
   assert.deepEqual(getSumRoundPattern("normal"), [2, 2, 3, 3, 3]);
   assert.deepEqual(getSumRoundPattern("hard"), [2, 3, 3, 3, 3, 3]);
   for (const mode of ["easy", "normal", "hard"]) {

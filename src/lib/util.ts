@@ -105,24 +105,6 @@ export function deviceIsSupported(): boolean {
   return typeof window !== "undefined";
 }
 
-// NFC tags are written as the same /scan URL that is encoded in the printed QR.
-// Older plain-text tags remain supported for backwards compatibility.
-export function normalizeScanTag(contents: string): string {
-  const value = contents.trim();
-
-  try {
-    const url = new URL(value, window.location.origin);
-    const tag = url.searchParams.get("tag");
-    if (tag && (url.pathname === "/scan" || value.startsWith("http"))) {
-      return tag.trim();
-    }
-  } catch {
-    // Plain task/player/firewall tags are valid and returned unchanged below.
-  }
-
-  return value;
-}
-
 // Navigate to a page and replace browser history, preventing use of the back button
 export function gotoReplace(link: string) {
   goto(link, { replaceState: true });

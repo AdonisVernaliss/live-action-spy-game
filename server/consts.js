@@ -192,6 +192,9 @@ export const KILL_COOLDOWN_SECS = 55;
 // an elimination. A normal tap remains a safe synchronization request.
 export const SILENT_KILL_HOLD_MS = 700;
 export const SILENT_KILL_HOLD_MAX_MS = 3_000;
+// The browser waits slightly longer than the server threshold so transport and
+// event-loop jitter cannot turn a completed hold into an early rejection.
+export const SILENT_KILL_CLIENT_HOLD_MS = SILENT_KILL_HOLD_MS + 150;
 
 // A real player-to-player synchronization intentionally takes long enough for
 // both people to stand together without revealing whether it is harmless.
@@ -209,20 +212,32 @@ export const HACK_COOLDOWN = 35;
 export const TASK_STATION_LEASE_MS = 3 * 60 * 1000;
 
 export const VIRUS_SCAN_FAILED_PUNISH_SECS = 25;
-export const VIRUS_SCAN_COOLDOWN = 30;
+export const VIRUS_SCAN_COOLDOWN = 150;
 export const VIRUS_SCAN_PREPARE_SECS = 5;
 export const VIRUS_SCAN_TIME = 10;
 export const VIRUS_SCAN_RESULT_GRACE_MS = 5_000;
 
-export const FIREWALL_FIX_TIME = 120;
-export const FIREWALL_COOLDOWN = 60;
-export const FIREWALL_REPAIR_HOLD_MS = 10_000;
+export const FIREWALL_FIX_TIME = 180;
+export const FIREWALL_COOLDOWN = 150;
+export const FIREWALL_SCAN_WINDOW_MS = 5_000;
 
 export const GAME_DIFFICULTIES = Object.freeze(["easy", "normal", "hard"]);
 export const DEFAULT_GAME_DIFFICULTY = "easy";
 
+export const SCAN_MODES = Object.freeze(["qr", "nfc", "hybrid"]);
+export const DEFAULT_SCAN_MODE = "qr";
+
 export function normalizeGameDifficulty(value) {
   return GAME_DIFFICULTIES.includes(value) ? value : DEFAULT_GAME_DIFFICULTY;
+}
+
+export function normalizeScanMode(value) {
+  return SCAN_MODES.includes(value) ? value : DEFAULT_SCAN_MODE;
+}
+
+export function scanModeAllows(mode, method) {
+  const normalizedMode = normalizeScanMode(mode);
+  return normalizedMode === "hybrid" || normalizedMode === method;
 }
 
 // Easy keeps the established live-game timings. Normal and hard progressively
@@ -245,9 +260,9 @@ export const GAME_DIFFICULTY_SETTINGS = Object.freeze({
     sabotageCooldown: 40,
     meetingButtonCooldown: 22,
     virusPenalty: 30,
-    virusCooldown: 27,
-    firewallTime: 110,
-    firewallCooldown: 55,
+    virusCooldown: 135,
+    firewallTime: 165,
+    firewallCooldown: 135,
     hackTime: 22,
     hackCooldown: 32,
   }),
@@ -256,9 +271,9 @@ export const GAME_DIFFICULTY_SETTINGS = Object.freeze({
     sabotageCooldown: 35,
     meetingButtonCooldown: 25,
     virusPenalty: 35,
-    virusCooldown: 24,
-    firewallTime: 100,
-    firewallCooldown: 50,
+    virusCooldown: 120,
+    firewallTime: 150,
+    firewallCooldown: 120,
     hackTime: 25,
     hackCooldown: 28,
   }),
@@ -275,7 +290,6 @@ export const TEST_MODE_TIMERS = Object.freeze({
   killCooldown: 8,
   sabotageCooldown: 5,
   firewall: 25,
-  firewallRepairHoldMs: 2_000,
   playerSyncDurationMs: 3_000,
   hack: 6,
   taskStationLeaseMs: 30_000,

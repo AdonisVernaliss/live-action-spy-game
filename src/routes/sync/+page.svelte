@@ -135,8 +135,8 @@
       <h1>{bi("Канал подтверждён", "Channel verified")}</h1>
       <p class="description">
         {bi(
-          "Обязательная синхронизация выполнена. Личные задания разблокированы.",
-          "Required synchronization is complete. Personal tasks are unlocked."
+          "Синхронизация выполнена. Продолжайте задания в любом порядке.",
+          "Synchronization is complete. Continue tasks in any order."
         )}
       </p>
       <div class="percentage complete">100%</div>

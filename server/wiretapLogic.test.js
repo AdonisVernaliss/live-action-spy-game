@@ -9,6 +9,7 @@ import {
   shouldDriftWiretapTarget,
   wiretapSignalQuality,
 } from "../src/lib/minigames/wiretapLogic.js";
+import { getMinigameDifficulty } from "../src/lib/gameDifficulty.js";
 
 test("wiretap station is derived only from known physical tags", () => {
   assert.equal(getWiretapStation("wiretap1"), 1);
@@ -31,15 +32,28 @@ test("signal quality and lock require both radar axes to be aligned", () => {
   assert.equal(isWiretapLocked([54.5, 50], [50, 50], 1, false, { toleranceBonus: 1.5, minimumQualityAdjustment: -2 }), true);
 });
 
-test("station profiles add drift and jamming without moving outside the radar", () => {
-  assert.equal(shouldDriftWiretapTarget(1, 10), false);
-  assert.equal(shouldDriftWiretapTarget(2, 7), true);
-  assert.equal(shouldDriftWiretapTarget(3, 5), true);
-  assert.deepEqual(driftWiretapTarget([20, 80], 1, () => 1), [20, 80]);
-  assert.deepEqual(driftWiretapTarget([92, 8], 3, () => 1), [92, 10]);
-  assert.equal(isWiretapJammed(2, 48), false);
-  assert.equal(isWiretapJammed(3, 48), true);
-  assert.equal(isWiretapJammed(3, 60), false);
-  assert.equal(isWiretapTargetVisible(1, 0), true);
-  assert.equal(isWiretapTargetVisible(1, 7), false);
+test("all three wiretap points use the same mechanics at each difficulty", () => {
+  for (const difficulty of ["easy", "normal", "hard"]) {
+    const settings = getMinigameDifficulty(difficulty).wiretap;
+    for (const tick of [5, 12, 48, 60]) {
+      const states = [1, 2, 3].map((station) => ({
+        jammed: isWiretapJammed(station, tick, settings),
+        visible: isWiretapTargetVisible(station, tick, settings),
+        drifts: shouldDriftWiretapTarget(station, tick, settings),
+        moved: driftWiretapTarget([40, 60], station, () => 1, settings),
+      }));
+      assert.deepEqual(states[1], states[0]);
+      assert.deepEqual(states[2], states[0]);
+    }
+  }
+});
+
+test("easy wiretap has no interference and tolerates ordinary finger input", () => {
+  const easy = getMinigameDifficulty("easy").wiretap;
+  for (const tick of [0, 7, 48, 100]) {
+    assert.equal(isWiretapJammed(3, tick, easy), false);
+    assert.equal(shouldDriftWiretapTarget(3, tick, easy), false);
+    assert.equal(isWiretapTargetVisible(3, tick, easy), true);
+  }
+  assert.equal(isWiretapLocked([55, 55], [50, 50], 3, false, easy), true);
 });

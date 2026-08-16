@@ -26,6 +26,7 @@
   let submitting = false;
   let step: Step = "locations";
   let error: string | null = null;
+  let templateNotice: string | null = null;
   let templateName = $language === "en" ? "Primary venue" : "Основная площадка";
   let hasSavedTemplate = false;
   let locations: PhysicalLocation[] = makeBaseLocations($language);
@@ -76,7 +77,12 @@
 
   function loadTemplate() {
     const template = readLocationTemplate();
-    if (template == null) return;
+    if (template == null) {
+      hasSavedTemplate = false;
+      templateNotice = null;
+      error = $t("setup.error.templateMissing");
+      return;
+    }
     templateName = localizeVenueName(template.name, $language);
     locations = template.locations.map((location) => ({
       ...location,
@@ -84,6 +90,7 @@
     }));
     assignments = { ...template.assignments };
     error = null;
+    templateNotice = $t("setup.templateLoaded", { name: templateName });
   }
 
   function clearLocations() {
@@ -91,6 +98,7 @@
     assignments = makeDefaultAssignments(locations);
     step = "locations";
     error = null;
+    templateNotice = null;
   }
 
   function continueToAssignment() {
@@ -217,10 +225,12 @@
 
         <div class="toolbar">
           {#if hasSavedTemplate}
-            <button type="button" on:click={loadTemplate}>{$t("setup.loadTemplate")}</button>
+            <button type="button" on:click={loadTemplate} aria-describedby="template-status">{$t("setup.loadTemplate")}</button>
           {/if}
           <button type="button" on:click={clearLocations}>{$t("setup.resetLocations")}</button>
         </div>
+
+        <p id="template-status" class="template-notice" role="status" aria-live="polite">{templateNotice ?? ""}</p>
 
         <p class="description">
           {$t("setup.locationsText")}
@@ -318,6 +328,8 @@
   .remove-button { border-color: rgba(248,113,113,.35); background: rgba(127,29,29,.2); }
   .remove-button:disabled { opacity: .35; }
   .add-button { width: 100%; margin-bottom: 14px; border-style: dashed; }
+  .template-notice { margin: 0 0 12px; color: #86efac; font-size: 13px; font-weight: 800; }
+  .template-notice:empty { display: none; }
   .error { color: #fca5a5; font-weight: 800; }
   .summary-header { display: flex; justify-content: space-between; align-items: center; padding: 16px; border-radius: 16px; background: rgba(34,197,94,.08); }
   .summary-header div { display: grid; gap: 4px; }

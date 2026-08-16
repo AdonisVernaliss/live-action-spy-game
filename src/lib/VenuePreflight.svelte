@@ -36,7 +36,7 @@
   let importInput: HTMLInputElement;
   let message = "";
   let importError = "";
-  const preflightMethods: PreflightMethod[] = ["qr", "nfc"];
+  let preflightMethods: PreflightMethod[] = ["qr"];
   let bi = (ru: string, _en: string) => ru;
   $: bi = (ru: string, en: string) => ($language === "en" ? en : ru);
 
@@ -46,6 +46,12 @@
   });
 
   $: checks = lobby?.preflightChecks || {};
+  $: preflightMethods =
+    lobby?.scanMode === "nfc"
+      ? ["nfc"]
+      : lobby?.scanMode === "hybrid"
+        ? ["qr", "nfc"]
+        : ["qr"];
   $: realPlayers = players.filter(
     (player) => !player.isHostOnly && !player.isSimulated
   );
@@ -72,9 +78,11 @@
   $: allRows = [...activityRows, ...playerRows] as PreflightRow[];
   $: qrChecked = allRows.filter((row) => checks[row.tag]?.qr != null).length;
   $: nfcChecked = allRows.filter((row) => checks[row.tag]?.nfc != null).length;
-  $: activityQrChecked = activityRows.filter(
-    (row) => checks[row.tag]?.qr != null
-  ).length;
+  $: activityCheckSummary = preflightMethods
+    .map((method) =>
+      `${activityRows.filter((row) => checks[row.tag]?.[method] != null).length}/${activityRows.length} ${method.toUpperCase()}`
+    )
+    .join(" · ");
   $: missingRooms = activityRows.filter((row) => !row.room).length;
   $: secureOrigin =
     origin.startsWith("https://") ||
@@ -83,7 +91,9 @@
   $: temporaryHostname = hostname.endsWith("trycloudflare.com");
   $: ready =
     allRows.length > 0 &&
-    qrChecked === allRows.length &&
+    preflightMethods.every((method) =>
+      allRows.every((row) => checks[row.tag]?.[method] != null)
+    ) &&
     missingRooms === 0 &&
     secureOrigin &&
     realPlayers.length > 0 &&
@@ -264,8 +274,12 @@
   </header>
 
   <div class="preflight-stats">
-    <article><small>QR</small><strong>{qrChecked}/{allRows.length}</strong></article>
-    <article><small>NFC</small><strong>{nfcChecked}/{allRows.length}</strong></article>
+    {#each preflightMethods as method}
+      <article>
+        <small>{method.toUpperCase()}</small>
+        <strong>{method === "qr" ? qrChecked : nfcChecked}/{allRows.length}</strong>
+      </article>
+    {/each}
     <article><small>{bi("Игроки", "Players")}</small><strong>{connectedPlayers.length}/{realPlayers.length}</strong></article>
     <article><small>{bi("Локации", "Locations")}</small><strong>{missingRooms === 0 ? bi("готовы", "ready") : `−${missingRooms}`}</strong></article>
   </div>
@@ -316,7 +330,7 @@
   <section class="check-section">
     <div class="section-heading">
       <div><p class="eyebrow">{bi("Физические точки", "Physical points")}</p><h3>{bi("Задания и защита", "Tasks and defense")}</h3></div>
-      <span>{activityQrChecked}/{activityRows.length} QR</span>
+      <span>{activityCheckSummary}</span>
     </div>
     <div class="check-list">
       {#each activityRows as row}

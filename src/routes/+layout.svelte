@@ -24,12 +24,27 @@
     setWakeLockDesired,
     startWakeLockManager,
   } from "$lib/wakeLock";
+  import {
+    AUXILIARY_SESSION_KEY,
+    buildSessionReconnectPayload,
+    routeNeedsSessionReconnect,
+    routeOwnsSessionReconnect,
+  } from "$lib/sessionReconnect";
 
   let showDevPanel = false;
   let socket: Socket;
   let reconnectInFlight = false;
+  let reconnectResponseHandler: ((response: ReconnectResponse) => void) | null =
+    null;
+  let reconnectRetryTimeout: ReturnType<typeof setTimeout> | null = null;
   let connectionWasLost = false;
   let wakeLockManagerReady = false;
+
+  type ReconnectResponse = {
+    success: boolean;
+    lobby: any;
+    color: Color;
+  };
 
   $: shouldKeepScreenAwake =
     $page.route.id === "/admin" ||
@@ -93,6 +108,18 @@
 
   function isLobbyCreator(lobby: any, color: Color | null) {
     return color != null && lobby?.players?.[color]?.name === lobby?.creator;
+  }
+
+  function resetReconnectAttempt() {
+    if (reconnectResponseHandler != null) {
+      socket?.off("reconnected", reconnectResponseHandler);
+      reconnectResponseHandler = null;
+    }
+    if (reconnectRetryTimeout != null) {
+      clearTimeout(reconnectRetryTimeout);
+      reconnectRetryTimeout = null;
+    }
+    reconnectInFlight = false;
   }
 
   function navigateAfterReconnect(color: Color | null) {
@@ -176,7 +203,7 @@
     }
   }
 
-  function tryReconnect() {
+  function tryReconnect(forcePrimary = false) {
     if (reconnectInFlight || !socket.connected) return;
 
     const storedGameInfo = localStorage.getItem("gameInfo");
@@ -210,49 +237,49 @@
     }
 
     if (gameInfo == null) return;
+    if (forcePrimary) {
+      sessionStorage.removeItem(AUXILIARY_SESSION_KEY);
+    }
     reconnectInFlight = true;
     connectionStore.set("reconnecting");
 
-    socket.once(
-      "reconnected",
-      ({
+    reconnectResponseHandler = ({ success, lobby, color }: ReconnectResponse) => {
+      resetReconnectAttempt();
+      debugLog("tryReconnect:response", {
         success,
-        lobby,
+        lobbyState: lobby?.status?.state,
         color,
-      }: {
-        success: boolean;
-        lobby: any;
-        color: Color;
-      }) => {
-        reconnectInFlight = false;
-        debugLog("tryReconnect:response", {
-          success,
-          lobbyState: lobby?.status?.state,
-          color,
-        });
+      });
 
-        if (success) {
-          connectionStore.set("connected");
-          playerColorStore.set(color);
-          lobbyStore.set(lobby);
-          navigateAfterReconnect(color);
-        } else {
-          connectionStore.set("connected");
-          localStorage.removeItem("gameInfo");
-          localStorage.removeItem("currentTaskNumber");
-          localStorage.removeItem("currentTaskTag");
-          gotoReplace("/");
-        }
+      if (success) {
+        connectionStore.set("connected");
+        playerColorStore.set(color);
+        lobbyStore.set(lobby);
+        navigateAfterReconnect(color);
+      } else {
+        connectionStore.set("connected");
+        localStorage.removeItem("gameInfo");
+        localStorage.removeItem("currentTaskNumber");
+        localStorage.removeItem("currentTaskTag");
+        gotoReplace("/");
       }
-    );
+    };
+    socket.once("reconnected", reconnectResponseHandler);
+    reconnectRetryTimeout = setTimeout(() => {
+      resetReconnectAttempt();
+      if (socket.connected) tryReconnect();
+    }, 8000);
 
     debugLog("tryReconnect:emit", { gameInfo });
 
-    socket.emit("reconnect", {
-      color: gameInfo.color,
-      playerId: gameInfo.playerId,
-      lobbyId: gameInfo.lobbyId,
-    });
+    socket.emit(
+      "reconnect",
+      buildSessionReconnectPayload(
+        gameInfo,
+        sessionStorage.getItem(AUXILIARY_SESSION_KEY) === "scan",
+        forcePrimary
+      )
+    );
   }
 
   onMount(() => {
@@ -275,14 +302,30 @@
       lobbyStore.set(lobby);
     });
 
+    const onLobbyDeleted = () => {
+      localStorage.removeItem("gameInfo");
+      localStorage.removeItem("currentTaskNumber");
+      localStorage.removeItem("currentTaskTag");
+      lobbyStore.set(null);
+      playerColorStore.set(null);
+      connectionStore.set("connected");
+      gotoReplace("/");
+    };
+    socket.on("lobbyDeleted", onLobbyDeleted);
+
     const onDisconnect = () => {
       connectionWasLost = true;
+      resetReconnectAttempt();
     };
 
     const onConnect = () => {
       const shouldRestoreConnection = connectionWasLost;
       if (connectionWasLost) {
         connectionWasLost = false;
+      }
+
+      if (routeOwnsSessionReconnect($page.route.id)) {
+        return;
       }
 
       if (
@@ -497,20 +540,7 @@
       }
     });
 
-    const publicRoutes = [
-      "/",
-      "/join",
-      "/scan",
-      "/rules",
-      "/adminlinks",
-      "/admin",
-      "/testNfc",
-    ];
-
-    if (
-      !publicRoutes.includes($page.route.id ?? "") &&
-      !$page.route.id?.includes("minigame")
-    ) {
+    if (routeNeedsSessionReconnect($page.route.id)) {
       tryReconnect();
     }
 
@@ -519,12 +549,14 @@
       unsubPlayer();
 
       socket.off("lobbyUpdate");
+      socket.off("lobbyDeleted", onLobbyDeleted);
       socket.off("countDown");
       socket.off("cooldownUpdate");
       socket.off("disconnect", onDisconnect);
       socket.off("connect", onConnect);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
+      resetReconnectAttempt();
       wakeLockManagerReady = false;
       stopWakeLockManager();
     };
@@ -584,7 +616,7 @@
   class="bg-black items-center flex flex-col text-white font-mono select-none relative"
 >
   <LanguageToggle />
-  <ConnectionBanner />
+  <ConnectionBanner on:restoreSession={() => tryReconnect(true)} />
 
   {#if displayNotificationBar}
     <NotificationBar notificationMessage={$notificationStore} />

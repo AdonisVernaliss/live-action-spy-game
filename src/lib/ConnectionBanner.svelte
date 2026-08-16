@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { createEventDispatcher } from "svelte";
   import { connectionStore } from "./stores";
   import { t } from "$lib/i18n";
+  import { canRestoreReplacedSession } from "$lib/sessionReconnect";
+
+  const dispatch = createEventDispatcher<{ restoreSession: void }>();
 
   $: message =
     $connectionStore === "offline"
@@ -12,11 +16,15 @@
           : $connectionStore === "replaced"
             ? $t("connection.replaced")
             : null;
+  $: canRestoreSession = canRestoreReplacedSession($connectionStore);
 </script>
 
 {#if message != null}
   <div class:session-replaced={$connectionStore === "replaced"} class="connection-banner">
-    {message}
+    <span>{message}</span>
+    {#if canRestoreSession}
+      <button type="button" on:click={() => dispatch("restoreSession")}>{$t("connection.restore")}</button>
+    {/if}
   </div>
 {/if}
 
@@ -39,6 +47,23 @@
     line-height: 1.35;
     text-align: center;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  }
+
+  .connection-banner span {
+    display: block;
+  }
+
+  .connection-banner button {
+    width: 100%;
+    min-height: 42px;
+    margin-top: 10px;
+    padding: 9px 12px;
+    border: 1px solid rgba(254, 226, 226, 0.55);
+    border-radius: 10px;
+    background: rgba(127, 29, 29, 0.72);
+    color: #fff;
+    font: inherit;
+    font-weight: 900;
   }
 
   .session-replaced {

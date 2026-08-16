@@ -128,10 +128,17 @@ async function stopServer(child) {
   });
 }
 
-async function createLobby(socket, name, hostParticipates = true) {
+async function createLobby(socket, name, hostParticipates = true, scanMode = "qr") {
   const joined = waitForEvent(socket, "joinedLobby");
-  socket.emit("createLobby", { name, hostParticipates });
-  return joined;
+  const acknowledged = emitAck(socket, "createLobby", {
+    name,
+    hostParticipates,
+    scanMode,
+    secret: adminSecret,
+  });
+  const [session, result] = await Promise.all([joined, acknowledged]);
+  assert.equal(result.success, true);
+  return session;
 }
 
 async function joinLobby(socket, name, lobbyId) {
@@ -153,6 +160,210 @@ test.before(async () => {
 test.after(async () => {
   for (const socket of sockets) socket.disconnect();
   await stopServer(serverProcess);
+});
+
+test("only one secret-authorized lobby exists and its host can be transferred or delete it", async () => {
+  const isolatedPort = port + 2000;
+  const isolatedUrl = `http://127.0.0.1:${isolatedPort}`;
+  const isolatedServer = await startServer(isolatedPort, {
+    NODE_ENV: "test",
+    DEV_MODE: "true",
+    MIN_PLAYERS: "2",
+    ADMIN_SECRET: adminSecret,
+    ALLOWED_ORIGINS: isolatedUrl,
+  });
+  const isolatedSockets = [];
+
+  try {
+    const unauthorized = await connectSocket(isolatedUrl);
+    isolatedSockets.push(unauthorized);
+    const deniedEvent = Promise.race([
+      waitForEvent(unauthorized, "error").then((payload) => ({
+        type: "error",
+        payload,
+      })),
+      waitForEvent(unauthorized, "joinedLobby").then((payload) => ({
+        type: "joinedLobby",
+        payload,
+      })),
+    ]);
+    unauthorized.emit("createLobby", {
+      name: "Unauthorized",
+      secret: "wrong",
+    });
+    assert.equal((await deniedEvent).type, "error");
+
+    const host = await connectSocket(isolatedUrl);
+    isolatedSockets.push(host);
+    const hostSession = await createLobby(host, "Primary Host", false);
+
+    const rival = await connectSocket(isolatedUrl);
+    isolatedSockets.push(rival);
+    const rivalResult = await emitAck(rival, "createLobby", {
+      name: "Second Host",
+      secret: adminSecret,
+    });
+    assert.equal(rivalResult.success, false);
+
+    const guest = await connectSocket(isolatedUrl);
+    isolatedSockets.push(guest);
+    const guestSession = await joinLobby(
+      guest,
+      "Next Host",
+      hostSession.lobby.id
+    );
+    const disabledScanAction = await emitAck(guest, "gameAction", {
+      action: "playerReady",
+      scanMethod: "nfc",
+    });
+    assert.equal(disabledScanAction.success, false);
+    assert.equal(disabledScanAction.code, "SCAN_METHOD_DISABLED");
+    assert.equal(
+      (
+        await emitAck(guest, "adminAction", {
+          lobbyId: hostSession.lobby.id,
+          action: "transferHost",
+          color: guestSession.color,
+        })
+      ).success,
+      false
+    );
+
+    assert.equal(
+      (
+        await emitAck(host, "hostAuthenticate", {
+          gameInfo: {
+            playerId: hostSession.id,
+            lobbyId: hostSession.lobby.id,
+            color: hostSession.color,
+          },
+        })
+      ).success,
+      true
+    );
+    const oldHostPanel = await connectSocket(isolatedUrl);
+    isolatedSockets.push(oldHostPanel);
+    assert.equal(
+      (
+        await emitAck(oldHostPanel, "hostAuthenticate", {
+          gameInfo: {
+            playerId: hostSession.id,
+            lobbyId: hostSession.lobby.id,
+            color: hostSession.color,
+          },
+        })
+      ).success,
+      true
+    );
+    let oldHostSnapshotCount = 0;
+    oldHostPanel.on("adminSnapshot", () => {
+      oldHostSnapshotCount += 1;
+    });
+    const transferred = await emitAck(host, "adminAction", {
+      lobbyId: hostSession.lobby.id,
+      action: "transferHost",
+      color: guestSession.color,
+    });
+    assert.equal(transferred.success, true);
+    assert.deepEqual(transferred.lobbies, []);
+    assert.equal((await emitAck(host, "adminRefresh")).success, false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(oldHostSnapshotCount, 0);
+
+    const nextHostAuthentication = await emitAck(guest, "hostAuthenticate", {
+      gameInfo: {
+        playerId: guestSession.id,
+        lobbyId: guestSession.lobby.id,
+        color: guestSession.color,
+      },
+    });
+    assert.equal(nextHostAuthentication.success, true);
+    assert.equal(nextHostAuthentication.lobbies[0].creator, "Next Host");
+    const refreshedHostPanel = await connectSocket(isolatedUrl);
+    isolatedSockets.push(refreshedHostPanel);
+    assert.equal(
+      (
+        await emitAck(refreshedHostPanel, "hostAuthenticate", {
+          gameInfo: {
+            playerId: guestSession.id,
+            lobbyId: guestSession.lobby.id,
+            color: guestSession.color,
+          },
+        })
+      ).success,
+      true
+    );
+    const hostDeleted = waitForEvent(host, "lobbyDeleted");
+    const guestDeleted = waitForEvent(guest, "lobbyDeleted");
+    const refreshedPanelDeleted = waitForEvent(refreshedHostPanel, "lobbyDeleted");
+    const deleted = await emitAck(guest, "adminAction", {
+      lobbyId: guestSession.lobby.id,
+      action: "deleteLobby",
+    });
+    assert.equal(deleted.success, true);
+    assert.deepEqual(deleted.lobbies, []);
+    assert.equal((await hostDeleted).lobbyId, guestSession.lobby.id);
+    assert.equal((await guestDeleted).lobbyId, guestSession.lobby.id);
+    assert.equal((await refreshedPanelDeleted).lobbyId, guestSession.lobby.id);
+
+    const deletedSessionAction = await emitAck(host, "gameAction", {
+      action: "playerReady",
+    });
+    assert.equal(deletedSessionAction.success, false);
+    assert.equal(deletedSessionAction.code, "STALE_SESSION");
+
+    const reconnectResult = waitForEvent(host, "reconnected");
+    host.emit("reconnect", {
+      playerId: hostSession.id,
+      lobbyId: hostSession.lobby.id,
+      color: hostSession.color,
+    });
+    assert.equal((await reconnectResult).success, false);
+  } finally {
+    for (const socket of isolatedSockets) socket.disconnect();
+    await stopServer(isolatedServer);
+  }
+});
+
+test("a lobby stays active when durable deletion cannot be written", async () => {
+  const isolatedPort = port + 3000;
+  const isolatedUrl = `http://127.0.0.1:${isolatedPort}`;
+  const isolatedServer = await startServer(isolatedPort, {
+    NODE_ENV: "production",
+    NODE_TEST_CONTEXT: null,
+    ADMIN_SECRET: adminSecret,
+    ALLOWED_ORIGINS: isolatedUrl,
+    LOBBY_STATE_FILE: "/dev/null/lobbies.json",
+  });
+  const isolatedSockets = [];
+
+  try {
+    const host = await connectSocket(isolatedUrl);
+    isolatedSockets.push(host);
+    const hostSession = await createLobby(host, "Durable Host", false);
+    assert.equal(
+      (
+        await emitAck(host, "hostAuthenticate", {
+          gameInfo: {
+            playerId: hostSession.id,
+            lobbyId: hostSession.lobby.id,
+            color: hostSession.color,
+          },
+        })
+      ).success,
+      true
+    );
+
+    const deletion = await emitAck(host, "adminAction", {
+      lobbyId: hostSession.lobby.id,
+      action: "deleteLobby",
+    });
+    assert.equal(deletion.success, false);
+    assert.equal((await emitAck(host, "adminRefresh")).lobbies.length, 1);
+  } finally {
+    for (const socket of isolatedSockets) socket.disconnect();
+    await stopServer(isolatedServer);
+  }
 });
 
 test("production HTTP routes and full Socket.IO session flow stay operational", async () => {
@@ -214,7 +425,8 @@ test("production HTTP routes and full Socket.IO session flow stay operational", 
   malformed.emit("startGame", { unexpected: true });
 
   const host = await connectSocket();
-  const hostSession = await createLobby(host, "Host Tester");
+  const hostSession = await createLobby(host, "Host Tester", true, "hybrid");
+  assert.equal(hostSession.lobby.scanMode, "hybrid");
   const guest = await connectSocket();
   const guestSession = await joinLobby(guest, "Guest Тест", hostSession.lobby.id);
 
@@ -300,6 +512,98 @@ test("production HTTP routes and full Socket.IO session flow stay operational", 
     true
   );
 
+  let mainSessionWasReplaced = false;
+  guest.once("sessionReplaced", () => {
+    mainSessionWasReplaced = true;
+  });
+  const scanSocket = await connectSocket();
+  const scanReconnected = waitForEvent(scanSocket, "reconnected");
+  scanSocket.emit("reconnect", {
+    playerId: guestSession.id,
+    lobbyId: guestSession.lobby.id,
+    color: guestSession.color,
+    purpose: "scan",
+  });
+  assert.equal((await scanReconnected).success, true);
+  assert.equal(
+    (
+      await emitAck(scanSocket, "preflightCheck", {
+        tag: "meeting",
+        method: "nfc",
+      })
+    ).success,
+    true
+  );
+  assert.equal(
+    (
+      await emitAck(scanSocket, "gameAction", {
+        action: "cancelSilentEliminationHold",
+      })
+    ).success,
+    true,
+    "the auxiliary tab must be able to perform an action used by the scan flow"
+  );
+  const repeatedReadyFromAuxiliary = await emitAck(scanSocket, "gameAction", {
+    action: "playerReady",
+  });
+  assert.equal(repeatedReadyFromAuxiliary.success, false);
+  assert.equal(repeatedReadyFromAuxiliary.code, "ACTION_REJECTED");
+  assert.equal(repeatedReadyFromAuxiliary.message, "Игрок уже готов");
+  assert.equal(
+    (
+      await emitAck(guest, "preflightCheck", {
+        tag: "meeting",
+        method: "qr",
+      })
+    ).success,
+    true,
+    "opening a QR/NFC scan tab must not replace the player's main session"
+  );
+  assert.equal(mainSessionWasReplaced, false);
+  scanSocket.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(
+    (await emitAck(host, "adminRefresh")).lobbies[0].players[
+      guestSession.color
+    ].connection,
+    "connected",
+    "closing the QR/NFC tab must not disconnect the main player tab"
+  );
+
+  const reloadedScanSocket = await connectSocket();
+  const reloadedScanReconnected = waitForEvent(
+    reloadedScanSocket,
+    "reconnected"
+  );
+  reloadedScanSocket.emit("reconnect", {
+    playerId: guestSession.id,
+    lobbyId: guestSession.lobby.id,
+    color: guestSession.color,
+    purpose: "scan",
+  });
+  assert.equal((await reloadedScanReconnected).success, true);
+  assert.equal(
+    (
+      await emitAck(reloadedScanSocket, "preflightCheck", {
+        tag: "meeting",
+        method: "qr",
+      })
+    ).success,
+    true,
+    "a reloaded QR/NFC tab must reconnect as an auxiliary session"
+  );
+  assert.equal(
+    (
+      await emitAck(guest, "preflightCheck", {
+        tag: "meeting",
+        method: "qr",
+      })
+    ).success,
+    true
+  );
+  assert.equal(mainSessionWasReplaced, false);
+  reloadedScanSocket.disconnect();
+
   assert.equal(
     (
       await emitAck(host, "adminAction", {
@@ -348,6 +652,28 @@ test("production HTTP routes and full Socket.IO session flow stay operational", 
   const operativeSocket = socketByColor[operative.color];
   assert.ok(impostorSocket);
   assert.ok(operativeSocket);
+
+  const taskBeforeSync = operative.tasks[0];
+  const taskBeforeSyncTag = taskBeforeSync.number === 1 ? "wiretap1" : undefined;
+  assert.equal(
+    (
+      await emitAck(operativeSocket, "gameAction", {
+        action: "startTask",
+        taskNumber: taskBeforeSync.number,
+        ...(taskBeforeSyncTag ? { taskTag: taskBeforeSyncTag } : {}),
+      })
+    ).success,
+    true,
+    "tasks must be available before player synchronization"
+  );
+  assert.equal(
+    (
+      await emitAck(operativeSocket, "gameAction", {
+        action: "clearCurrentActivity",
+      })
+    ).success,
+    true
+  );
 
   assert.equal(
     (
@@ -543,6 +869,15 @@ test("production HTTP routes and full Socket.IO session flow stay operational", 
   assert.equal(staleAction.code, "STALE_SESSION");
 
   replacement.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const stillStaleAfterReplacementDisconnect = await emitAck(
+    guest,
+    "gameAction",
+    { action: "callMeeting" }
+  );
+  assert.equal(stillStaleAfterReplacementDisconnect.success, false);
+  assert.equal(stillStaleAfterReplacementDisconnect.code, "STALE_SESSION");
+
   const restored = await connectSocket();
   const restoredEvent = waitForEvent(restored, "reconnected");
   restored.emit("reconnect", {
@@ -570,6 +905,15 @@ test("production HTTP routes and full Socket.IO session flow stay operational", 
   const restartResult = await emitAck(globalAdmin, "restartLobby");
   assert.equal(restartResult.success, false);
   assert.equal((await emitAck(globalAdmin, "adminRefresh")).success, true);
+  assert.equal(
+    (
+      await emitAck(globalAdmin, "adminAction", {
+        lobbyId: hostSession.lobby.id,
+        action: "deleteLobby",
+      })
+    ).success,
+    true
+  );
 });
 
 test("a dedicated host can run a complete five-player operation", async () => {
@@ -648,6 +992,22 @@ test("a dedicated host can run a complete five-player operation", async () => {
   const socketByColor = Object.fromEntries(
     actors.map(({ socket, session }) => [session.color, socket])
   );
+  const sessionByColor = Object.fromEntries(
+    actors.map(({ session }) => [session.color, session])
+  );
+  const connectAuxiliaryPlayer = async (color) => {
+    const session = sessionByColor[color];
+    const auxiliary = await connectSocket();
+    const reconnected = waitForEvent(auxiliary, "reconnected");
+    auxiliary.emit("reconnect", {
+      playerId: session.id,
+      lobbyId: session.lobby.id,
+      color,
+      purpose: "scan",
+    });
+    assert.equal((await reconnected).success, true);
+    return auxiliary;
+  };
 
   assert.equal(hostPlayer.isHostOnly, true);
   assert.equal(hostPlayer.role.name, "undecided");
@@ -657,6 +1017,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
 
   const agent = agents[0];
   const agentSocket = socketByColor[agent.color];
+  const agentScanSocket = await connectAuxiliaryPlayer(agent.color);
   const synchronizedOperative = operatives[0];
   const synchronizedSocket = socketByColor[synchronizedOperative.color];
 
@@ -825,9 +1186,30 @@ test("a dedicated host can run a complete five-player operation", async () => {
   assert.equal(lobby.taskProgression.real, progressBeforeFakeTask);
 
   assert.equal((await adminAction("resetCooldowns")).success, true);
+  const interruptedTask = lobby.players[synchronizedOperative.color].tasks.find(
+    (task) => task.status !== "completed"
+  );
+  assert.ok(interruptedTask);
+  const interruptedTaskDetails = {
+    taskNumber: interruptedTask.number,
+    ...(interruptedTask.number === 1 ? { taskTag: "wiretap1" } : {}),
+  };
+  const interruptedTaskStart = await emitAck(
+    synchronizedSocket,
+    "gameAction",
+    {
+      action: "startTask",
+      ...interruptedTaskDetails,
+    }
+  );
+  assert.equal(
+    interruptedTaskStart.success,
+    true,
+    interruptedTaskStart.message
+  );
   assert.equal(
     (
-      await emitAck(agentSocket, "gameAction", {
+      await emitAck(agentScanSocket, "gameAction", {
         action: "launchSabotage",
         sabotage: {
           kind: "hackPlayer",
@@ -842,17 +1224,45 @@ test("a dedicated host can run a complete five-player operation", async () => {
     synchronizedOperative.color,
   ]);
   const hackedAction = await emitAck(synchronizedSocket, "gameAction", {
-    action: "startTask",
-    taskNumber: synchronizedOperative.tasks[1].number,
+    action: "taskCompleted",
+    ...interruptedTaskDetails,
   });
   assert.equal(hackedAction.success, false);
   assert.equal(hackedAction.code, "PLAYER_HACKED");
-  assert.equal((await adminAction("clearSabotage")).success, true);
+  synchronizedSocket.disconnect();
 
-  assert.equal((await adminAction("resetCooldowns")).success, true);
+  const synchronizedSession = sessionByColor[synchronizedOperative.color];
+  const resumedSynchronizedSocket = await connectSocket();
+  const synchronizedReconnected = waitForEvent(
+    resumedSynchronizedSocket,
+    "reconnected"
+  );
+  resumedSynchronizedSocket.emit("reconnect", {
+    playerId: synchronizedSession.id,
+    lobbyId: synchronizedSession.lobby.id,
+    color: synchronizedOperative.color,
+  });
+  assert.equal((await synchronizedReconnected).success, true);
+  socketByColor[synchronizedOperative.color] = resumedSynchronizedSocket;
+  await new Promise((resolve) =>
+    setTimeout(resolve, TEST_MODE_TIMERS.hack * 1000 + 250)
+  );
+  lobby = await currentLobby();
+  assert.equal(lobby.activeEffects.hacked, null);
+  assert.equal(lobby.players[agent.color].role.sabotageCooldown, 0);
   assert.equal(
     (
-      await emitAck(agentSocket, "gameAction", {
+      await emitAck(resumedSynchronizedSocket, "gameAction", {
+        action: "taskCompleted",
+        ...interruptedTaskDetails,
+      })
+    ).success,
+    true,
+    "a task interrupted by a hack and mobile reconnect must remain completable"
+  );
+  assert.equal(
+    (
+      await emitAck(agentScanSocket, "gameAction", {
         action: "launchSabotage",
         sabotage: { kind: "firewallBreach" },
       })
@@ -864,7 +1274,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
   assert.equal(
     (
       await emitAck(firstRepair, "gameAction", {
-        action: "startFirewallFix",
+        action: "scanFirewallTerminal",
         number: 0,
       })
     ).success,
@@ -873,35 +1283,12 @@ test("a dedicated host can run a complete five-player operation", async () => {
   assert.equal(
     (
       await emitAck(secondRepair, "gameAction", {
-        action: "startFirewallFix",
+        action: "scanFirewallTerminal",
         number: 1,
       })
     ).success,
     true
   );
-  assert.equal(
-    (
-      await emitAck(firstRepair, "gameAction", {
-        action: "finishFirewallFix",
-        number: 0,
-      })
-    ).success,
-    false
-  );
-  await new Promise((resolve) =>
-    setTimeout(resolve, TEST_MODE_TIMERS.firewallRepairHoldMs + 100)
-  );
-  for (const [socket, number] of [[firstRepair, 0], [secondRepair, 1]]) {
-    assert.equal(
-      (
-        await emitAck(socket, "gameAction", {
-          action: "finishFirewallFix",
-          number,
-        })
-      ).success,
-      true
-    );
-  }
   assert.equal((await currentLobby()).activeEffects.firewallBreach, null);
 
   assert.equal((await adminAction("resetCooldowns")).success, true);
@@ -937,7 +1324,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
   assert.equal((await adminAction("resetCooldowns")).success, true);
   assert.equal(
     (
-      await emitAck(agentSocket, "gameAction", {
+      await emitAck(agentScanSocket, "gameAction", {
         action: "beginSilentEliminationHold",
         targetColor: synchronizedOperative.color,
       })
@@ -946,7 +1333,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
   );
   assert.equal(
     (
-      await emitAck(agentSocket, "gameAction", {
+      await emitAck(agentScanSocket, "gameAction", {
         action: "silentKillPlayer",
         targetColor: synchronizedOperative.color,
       })
@@ -955,7 +1342,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
   );
   assert.equal(
     (
-      await emitAck(agentSocket, "gameAction", {
+      await emitAck(agentScanSocket, "gameAction", {
         action: "beginSilentEliminationHold",
         targetColor: synchronizedOperative.color,
       })
@@ -967,7 +1354,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
   );
   assert.equal(
     (
-      await emitAck(agentSocket, "gameAction", {
+      await emitAck(agentScanSocket, "gameAction", {
         action: "silentKillPlayer",
         targetColor: synchronizedOperative.color,
       })
@@ -992,9 +1379,10 @@ test("a dedicated host can run a complete five-player operation", async () => {
   );
 
   const reporter = operatives[1];
+  const reporterScanSocket = await connectAuxiliaryPlayer(reporter.color);
   assert.equal(
     (
-      await emitAck(socketByColor[reporter.color], "gameAction", {
+      await emitAck(reporterScanSocket, "gameAction", {
         action: "reportDeadBody",
         bodyColor: synchronizedOperative.color,
       })
@@ -1009,9 +1397,12 @@ test("a dedicated host can run a complete five-player operation", async () => {
     (player) => !player.isHostOnly && player.status === "alive"
   );
   for (const player of alivePlayers) {
+    const meetingSocket = player.color === reporter.color
+      ? reporterScanSocket
+      : socketByColor[player.color];
     assert.equal(
       (
-        await emitAck(socketByColor[player.color], "gameAction", {
+        await emitAck(meetingSocket, "gameAction", {
           action: "enterMeeting",
         })
       ).success,
@@ -1021,9 +1412,12 @@ test("a dedicated host can run a complete five-player operation", async () => {
   assert.equal((await currentLobby()).status.state, "meeting");
 
   for (const player of alivePlayers) {
+    const meetingSocket = player.color === reporter.color
+      ? reporterScanSocket
+      : socketByColor[player.color];
     assert.equal(
       (
-        await emitAck(socketByColor[player.color], "gameAction", {
+        await emitAck(meetingSocket, "gameAction", {
           action: "vote",
           vote: agent.color,
         })
@@ -1048,6 +1442,7 @@ test("a dedicated host can run a complete five-player operation", async () => {
   ]) {
     assert.equal(eventTypes.has(type), true, type);
   }
+  assert.equal((await adminAction("deleteLobby")).success, true);
 });
 
 test("lobby state survives a graceful production server restart", async () => {
@@ -1076,7 +1471,8 @@ test("lobby state survives a graceful production server restart", async () => {
     const creatorSession = await createLobby(
       creatorSocket,
       "Persistent Host",
-      false
+      false,
+      "hybrid"
     );
     assert.equal(
       (
@@ -1106,6 +1502,7 @@ test("lobby state survives a graceful production server restart", async () => {
     assert.equal(authentication.success, true);
     assert.equal(authentication.lobbies.length, 1);
     assert.equal(authentication.lobbies[0].creator, "Persistent Host");
+    assert.equal(authentication.lobbies[0].scanMode, "hybrid");
     assert.ok(authentication.lobbies[0].preflightChecks.meeting.nfc.checkedAt);
 
     const restoredCreator = await connectSocket(persistenceUrl);
@@ -1116,6 +1513,20 @@ test("lobby state survives a graceful production server restart", async () => {
       color: creatorSession.color,
     });
     assert.equal((await restored).success, true);
+
+    const deletion = await emitAck(admin, "adminAction", {
+      lobbyId: creatorSession.lobby.id,
+      action: "deleteLobby",
+    });
+    assert.equal(deletion.success, true);
+    await stopServer(processUnderTest);
+    processUnderTest = await startServer(persistencePort, environment);
+    const verificationAdmin = await connectSocket(persistenceUrl);
+    const verification = await emitAck(verificationAdmin, "adminAuthenticate", {
+      secret: adminSecret,
+    });
+    assert.equal(verification.success, true);
+    assert.deepEqual(verification.lobbies, []);
   } finally {
     await stopServer(processUnderTest);
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });

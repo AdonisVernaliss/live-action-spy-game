@@ -10,6 +10,7 @@
   import { lobbyStore, playerColorStore } from "$lib/stores";
   import type { Color } from "$lib/types";
   import { language, localizeServerMessage, t } from "$lib/i18n";
+  import { AUXILIARY_SESSION_KEY } from "$lib/sessionReconnect";
 
   let socket: Socket;
   let joinCode = "";
@@ -114,6 +115,7 @@
   }
 
   onMount(() => {
+    sessionStorage.removeItem(AUXILIARY_SESSION_KEY);
     deviceSupported = deviceIsSupported();
 
     if (!deviceSupported) return;

@@ -38,8 +38,8 @@
     ? "wiretap1"
     : localStorage.getItem("currentTaskTag") || "wiretap1";
   $: station = getWiretapStation(stationTag);
-  $: jammed = isWiretapJammed(station, tickCount);
-  $: targetVisible = !jammed && isWiretapTargetVisible(station, tickCount);
+  $: jammed = isWiretapJammed(station, tickCount, settings);
+  $: targetVisible = !jammed && isWiretapTargetVisible(station, tickCount, settings);
   $: aligned = isWiretapLocked(controls, target, station, jammed, settings);
   $: locked = captureArmed && aligned && !jammed;
   $: signal = wiretapSignalQuality(controls, target);
@@ -79,8 +79,8 @@
     if (!active || transition) return;
     tickCount += 1;
 
-    if (shouldDriftWiretapTarget(station, tickCount)) {
-      target = driftWiretapTarget(target, station);
+    if (shouldDriftWiretapTarget(station, tickCount, settings)) {
+      target = driftWiretapTarget(target, station, Math.random, settings);
     }
 
     if (locked) {
@@ -151,11 +151,7 @@
 
     <div class="mission-row">
       <span>{bi("Пакет", "Burst")} <strong>{round}/{TOTAL_ROUNDS}</strong></span>
-      <span>{station === 1
-        ? bi("стабильная цель", "steady target")
-        : station === 2
-          ? bi("дрейфующая цель", "drifting target")
-          : bi("дрейф + глушение", "drift + jamming")}</span>
+      <span>{bi("единый профиль точки", "shared station profile")}</span>
     </div>
 
     <div class="radar" class:jammed>

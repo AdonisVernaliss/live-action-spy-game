@@ -4,6 +4,7 @@ import {
   GAME_DIFFICULTY_SETTINGS,
   normalizeGameDifficulty as normalizeServerDifficulty,
 } from "./consts.js";
+import * as serverConstants from "./consts.js";
 import {
   getMinigameDifficulty,
   normalizeGameDifficulty as normalizeClientDifficulty,
@@ -70,4 +71,25 @@ test("hard mode increases pressure without changing the easy baseline", () => {
     GAME_DIFFICULTY_SETTINGS.hard.virusPenalty >
       GAME_DIFFICULTY_SETTINGS.easy.virusPenalty
   );
+});
+
+test("QR is the safe default and every scan mode allows only its configured inputs", () => {
+  const normalizeScanMode = serverConstants.normalizeScanMode;
+  const scanModeAllows = serverConstants.scanModeAllows;
+
+  assert.equal(typeof normalizeScanMode, "function");
+  assert.equal(typeof scanModeAllows, "function");
+
+  for (const value of [undefined, null, "", "camera", "both"]) {
+    assert.equal(normalizeScanMode(value), "qr");
+  }
+
+  assert.equal(normalizeScanMode("nfc"), "nfc");
+  assert.equal(normalizeScanMode("hybrid"), "hybrid");
+  assert.equal(scanModeAllows("qr", "qr"), true);
+  assert.equal(scanModeAllows("qr", "nfc"), false);
+  assert.equal(scanModeAllows("nfc", "qr"), false);
+  assert.equal(scanModeAllows("nfc", "nfc"), true);
+  assert.equal(scanModeAllows("hybrid", "qr"), true);
+  assert.equal(scanModeAllows("hybrid", "nfc"), true);
 });

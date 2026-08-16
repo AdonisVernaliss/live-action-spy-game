@@ -4,12 +4,12 @@ import { Lobby } from "./lobbies.js";
 import { Player, playerNameValid } from "./player.js";
 import {
   BASE_LOCATIONS,
-  FIREWALL_REPAIR_HOLD_MS,
   HACKED_SECS,
   HACK_COOLDOWN,
   KILL_COOLDOWN_SECS,
   NFC_ACTIVITIES,
   NFC_ACTIVITY_TAGS,
+  SILENT_KILL_CLIENT_HOLD_MS,
   SILENT_KILL_HOLD_MS,
   TASKS,
   TEST_MODE_TIMERS,
@@ -28,12 +28,13 @@ function makePlayer(color, role) {
   return player;
 }
 
-function makeLobby(players, status) {
+function makeLobby(players, status, options = {}) {
   return new Lobby({
     id: "test-lobby",
     players: Object.fromEntries(players.map((player) => [player.color, player])),
     creator: players[0].name,
     status,
+    ...options,
   });
 }
 
@@ -57,7 +58,7 @@ test("a meeting interrupts active player activities and clears hacks", () => {
   lobby.destroy();
 });
 
-test("a physical task station admits one player and releases immediately", () => {
+test("a task station releases on cancel but survives a transient disconnect", () => {
   const green = makePlayer("green", { name: "crew" });
   const blue = makePlayer("blue", { name: "crew" });
   const task = {
@@ -78,9 +79,33 @@ test("a physical task station admits one player and releases immediately", () =>
   assert.equal(lobby.serializeForPlayer("blue").taskStations.length, 0);
   assert.deepEqual(lobby.startPlayerTask("blue", 0, "simonsays"), [true]);
   lobby.disconnectPlayer("blue");
-  assert.equal(lobby.serializeForPlayer("green").taskStations.length, 0);
-  assert.deepEqual(blue.currentlyDoing, { activity: "nothing" });
+  assert.equal(lobby.serializeForPlayer("green").taskStations.length, 1);
+  assert.deepEqual(blue.currentlyDoing, { activity: "task", number: 0 });
+  assert.equal(lobby.reconnectPlayer("blue", blue.id), blue);
+  assert.equal(blue.finishTask(0, "simonsays"), true);
+  lobby.releaseTaskStationForPlayer("blue");
   lobby.destroy();
+});
+
+test("a lobby publishes its normalized scan mode to players and persistence", () => {
+  const green = makePlayer("green", { name: "crew" });
+  const hybridLobby = makeLobby(
+    [green],
+    { state: "inLobby", readyPlayers: { green: true } },
+    { scanMode: "hybrid" }
+  );
+
+  assert.equal(hybridLobby.serializeForPlayer("green").scanMode, "hybrid");
+  assert.equal(hybridLobby.serializePersistence().scanMode, "hybrid");
+  hybridLobby.destroy();
+
+  const fallbackLobby = makeLobby(
+    [green],
+    { state: "inLobby", readyPlayers: { green: true } },
+    { scanMode: "unsupported" }
+  );
+  assert.equal(fallbackLobby.serializeForPlayer("green").scanMode, "qr");
+  fallbackLobby.destroy();
 });
 
 test("developer role switching preserves the live Player instance", () => {
@@ -302,6 +327,14 @@ test("a held neutral interaction eliminates without charges and releases a task 
   lobby.destroy();
 });
 
+test("client elimination hold leaves a margin beyond the server threshold", () => {
+  assert.equal(typeof SILENT_KILL_CLIENT_HOLD_MS, "number");
+  assert.ok(
+    SILENT_KILL_CLIENT_HOLD_MS > SILENT_KILL_HOLD_MS,
+    "the browser must not finalize at the exact server rejection boundary"
+  );
+});
+
 test("an agent cannot begin a hidden elimination against another agent", () => {
   const green = makePlayer("green", { name: "crew" });
   const blue = makePlayer("blue", { name: "crew" });
@@ -380,6 +413,41 @@ test("the last submitted vote closes voting immediately", () => {
 
   assert.equal(lobby.status.state, "voteResultAnnounced");
   assert.equal(lobby.status.votedOutPlayer, null);
+  lobby.destroy();
+});
+
+test("a skip plurality never becomes a player ejection", () => {
+  const players = [
+    makePlayer("green", { name: "crew" }),
+    makePlayer("blue", { name: "crew" }),
+    makePlayer("yellow", { name: "crew" }),
+    makePlayer("pink", { name: "crew" }),
+    makePlayer("red", {
+      name: "impostor",
+      killCooldown: 0,
+      sabotageCooldown: 0,
+    }),
+  ];
+  const lobby = makeLobby(players, {
+    state: "meetingCalled",
+    type: "emergency",
+    caller: "green",
+    presentPlayers: Object.fromEntries(
+      players.map((player) => [player.color, true])
+    ),
+    deadPlayer: null,
+  });
+
+  lobby.startMeeting();
+  lobby.addVote("green", "skip");
+  lobby.addVote("blue", "skip");
+  lobby.addVote("yellow", "green");
+  lobby.addVote("pink", "blue");
+  lobby.addVote("red", "yellow");
+
+  assert.equal(lobby.status.state, "voteResultAnnounced");
+  assert.equal(lobby.status.votedOutPlayer, null);
+  assert.equal(players.every((player) => player.status === "alive"), true);
   lobby.destroy();
 });
 
@@ -652,7 +720,11 @@ test("every physical activity has one unique stable scan tag", () => {
 
 test("preflight checks accept known QR and NFC tags only", () => {
   const host = makePlayer("green", { name: "undecided" });
-  const lobby = makeLobby([host], { state: "inLobby", readyPlayers: {} });
+  const lobby = makeLobby(
+    [host],
+    { state: "inLobby", readyPlayers: {} },
+    { scanMode: "hybrid" }
+  );
 
   assert.equal(
     lobby.recordPreflightCheck(NFC_ACTIVITY_TAGS.wiretap1, "qr", host)[0],
@@ -676,9 +748,38 @@ test("preflight checks accept known QR and NFC tags only", () => {
   lobby.destroy();
 });
 
+test("preflight rejects a scan method disabled for the lobby", () => {
+  const host = makePlayer("green", { name: "undecided" });
+  const qrLobby = makeLobby(
+    [host],
+    { state: "inLobby", readyPlayers: {} },
+    { scanMode: "qr" }
+  );
+  const nfcLobby = makeLobby(
+    [host],
+    { state: "inLobby", readyPlayers: {} },
+    { scanMode: "nfc" }
+  );
+
+  assert.equal(
+    qrLobby.recordPreflightCheck(NFC_ACTIVITY_TAGS.meeting, "nfc", host)[0],
+    false
+  );
+  assert.equal(
+    nfcLobby.recordPreflightCheck(NFC_ACTIVITY_TAGS.meeting, "qr", host)[0],
+    false
+  );
+  qrLobby.destroy();
+  nfcLobby.destroy();
+});
+
 test("every venue point can be verified through both QR and NFC", () => {
   const host = makePlayer("green", { name: "undecided" });
-  const lobby = makeLobby([host], { state: "inLobby", readyPlayers: {} });
+  const lobby = makeLobby(
+    [host],
+    { state: "inLobby", readyPlayers: {} },
+    { scanMode: "hybrid" }
+  );
 
   for (const tag of Object.values(NFC_ACTIVITY_TAGS)) {
     assert.equal(lobby.recordPreflightCheck(tag, "qr", host)[0], true, tag);
@@ -712,24 +813,78 @@ test("firewall sabotage requires an impostor and both matching terminals", () =>
   assert.deepEqual(lobby.launchSabotage("red", { kind: "firewallBreach" }), [true]);
   assert.ok(lobby.activeEffects.firewallBreach);
 
-  assert.equal(green.startFirewallFix(0), true);
-  assert.ok(green.currentlyDoing.readyAt >= Date.now() + FIREWALL_REPAIR_HOLD_MS - 50);
-  const repairView = lobby.serializeForPlayer("green").players.green.currentlyDoing;
-  assert.equal(repairView.activity, "fixFirewall");
-  assert.ok(repairView.readyInMs > 0);
-  assert.ok(repairView.readyInMs <= FIREWALL_REPAIR_HOLD_MS);
-  assert.equal(green.finishFirewallFix(1), false);
-  assert.equal(green.finishFirewallFix(0), false);
-  green.currentlyDoing.readyAt = Date.now() - 1;
-  assert.equal(green.finishFirewallFix(0), true);
-  assert.deepEqual(lobby.pressFirewallButton(0), [true]);
-  assert.equal(lobby.activeEffects.firewallBreach.buttonsPressed.firewallbutton1, true);
+  assert.equal(typeof lobby.recordFirewallTerminalScan, "function");
+  assert.deepEqual(lobby.recordFirewallTerminalScan("green", 0), [true]);
+  assert.equal(lobby.activeEffects.firewallBreach.terminalScans.firewallbutton1.playerColor, "green");
+  assert.equal(
+    lobby.recordFirewallTerminalScan("green", 1)[0],
+    false,
+    "one player cannot activate both terminals"
+  );
 
-  assert.equal(blue.startFirewallFix(1), true);
-  blue.currentlyDoing.readyAt = Date.now() - 1;
-  assert.equal(blue.finishFirewallFix(1), true);
-  assert.deepEqual(lobby.pressFirewallButton(1), [true]);
+  lobby.activeEffects.firewallBreach.terminalScans.firewallbutton1.scannedAt =
+    Date.now() - 5_001;
+  assert.equal(
+    lobby.recordFirewallTerminalScan("blue", 1)[0],
+    false,
+    "a second scan outside the five-second window must reset the pair"
+  );
+  assert.deepEqual(lobby.activeEffects.firewallBreach.terminalScans, {
+    firewallbutton1: null,
+    firewallbutton2: null,
+  });
+
+  assert.deepEqual(lobby.recordFirewallTerminalScan("green", 0), [true]);
+  assert.deepEqual(lobby.recordFirewallTerminalScan("blue", 1), [true]);
   assert.equal(lobby.activeEffects.firewallBreach, null);
+  lobby.destroy();
+});
+
+test("task progress rescales from completed work and unfinished tasks of living crew", () => {
+  const crew = ["green", "blue", "yellow", "pink"].map((color) =>
+    makePlayer(color, { name: "crew" })
+  );
+  const red = makePlayer("red", {
+    name: "impostor",
+    killCooldown: 0,
+    sabotageCooldown: 0,
+  });
+  const lobby = makeLobby([...crew, red], { state: "started", countDown: 0 });
+  for (const player of crew) {
+    player.tasks = [0, 1, 2].map((number) => ({
+      name: `task-${number}`,
+      number,
+      status: "available",
+    }));
+  }
+  crew[1].tasks[0].status = "completed";
+
+  assert.equal(typeof lobby.recalculateTaskProgression, "function");
+  lobby.recalculateTaskProgression();
+  assert.equal(lobby.tasksToWin, 12);
+  assert.ok(Math.abs(lobby.taskProgression.real - 100 / 12) < 0.001);
+
+  assert.deepEqual(lobby.killPlayer("green", "red"), [true]);
+  assert.equal(lobby.tasksToWin, 9);
+  assert.ok(Math.abs(lobby.taskProgression.real - 100 / 9) < 0.001);
+
+  crew[2].tasks[0].status = "completed";
+  lobby.recalculateTaskProgression();
+  assert.equal(lobby.tasksToWin, 9);
+  assert.ok(Math.abs(lobby.taskProgression.real - 200 / 9) < 0.001);
+
+  red.role.killCooldown = 0;
+  assert.deepEqual(lobby.killPlayer("yellow", "red"), [true]);
+  assert.equal(lobby.tasksToWin, 7);
+  assert.ok(Math.abs(lobby.taskProgression.real - 200 / 7) < 0.001);
+
+  for (const player of [crew[1], crew[3]]) {
+    for (const task of player.tasks) task.status = "completed";
+  }
+  lobby.recalculateTaskProgression();
+  assert.equal(lobby.taskProgression.real, 100);
+  assert.equal(lobby.status.state, "gameEnded");
+  assert.equal(lobby.status.victors, "crew");
   lobby.destroy();
 });
 
@@ -761,6 +916,44 @@ test("virus sabotage cannot overlap and movement locks tasks on the server", () 
   ];
   assert.equal(green.startTask(0), false);
   lobby.destroy();
+});
+
+test("global sabotage pacing scales for a ten-player apartment game", () => {
+  const expected = {
+    easy: { cooldown: 150, firewallTime: 180 },
+    normal: { cooldown: 135, firewallTime: 165 },
+    hard: { cooldown: 120, firewallTime: 150 },
+  };
+
+  for (const [difficulty, timing] of Object.entries(expected)) {
+    const green = makePlayer("green", { name: "crew" });
+    const red = makePlayer("red", {
+      name: "impostor",
+      killCooldown: 0,
+      sabotageCooldown: 0,
+    });
+    const lobby = makeLobby(
+      [green, red],
+      { state: "started", countDown: 0 },
+      { difficulty }
+    );
+
+    assert.deepEqual(lobby.launchSabotage("red", { kind: "virusScan" }), [true]);
+    assert.equal(red.role.sabotageCooldown, timing.cooldown);
+    assert.deepEqual(lobby.adminClearSabotage(), [true]);
+
+    red.role.sabotageCooldown = 0;
+    assert.deepEqual(
+      lobby.launchSabotage("red", { kind: "firewallBreach" }),
+      [true]
+    );
+    assert.equal(red.role.sabotageCooldown, timing.cooldown);
+    assert.equal(
+      lobby.activeEffects.firewallBreach.countDown,
+      timing.firewallTime
+    );
+    lobby.destroy();
+  }
 });
 
 test("virus scan completion is server-timed and tracked per target", () => {
@@ -1110,6 +1303,34 @@ test("pausing a match blocks timed test actions and resumes without changing pha
   assert.deepEqual(lobby.adminSetPaused(false), [true]);
   assert.equal(lobby.pause.active, false);
   assert.equal(lobby.status.state, "started");
+  lobby.destroy();
+});
+
+test("host transfer is limited to a connected real player before the match", () => {
+  const host = makePlayer("green", { name: "undecided" });
+  const guest = makePlayer("blue", { name: "undecided" });
+  host.isHostOnly = true;
+  const lobby = makeLobby([host, guest], {
+    state: "inLobby",
+    readyPlayers: { green: true, blue: true },
+  });
+
+  assert.equal(typeof lobby.adminTransferHost, "function");
+  assert.deepEqual(lobby.adminTransferHost("blue"), [true]);
+  assert.equal(lobby.creator, guest.name);
+  assert.equal(host.isHostOnly, false);
+  assert.equal(guest.isHostOnly, true);
+  assert.equal(lobby.status.readyPlayers.green, undefined);
+  assert.equal(lobby.status.readyPlayers.blue, undefined);
+
+  lobby.status.state = "started";
+  assert.equal(lobby.adminTransferHost("green")[0], false);
+  lobby.status.state = "inLobby";
+  host.connection = "disconnected";
+  assert.equal(lobby.adminTransferHost("green")[0], false);
+  host.connection = "connected";
+  host.isSimulated = true;
+  assert.equal(lobby.adminTransferHost("green")[0], false);
   lobby.destroy();
 });
 

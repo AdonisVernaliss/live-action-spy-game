@@ -1,18 +1,20 @@
 import { io, server } from "./socketio.js";
 import {
   createLobby,
+  deleteLobby,
   getAdminSnapshot,
   flushLobbiesToDisk,
   getHostAdminRoom,
   getLobby,
+  hasActiveLobby,
   joinLobby,
 } from "./lobbies.js";
 import { playerNameValid } from "./player.js";
 import { config } from "./config.js";
 import {
-  FIREWALL_REPAIR_HOLD_MS,
   TEST_MODE_MIN_PLAYERS,
   TEST_MODE_TIMERS,
+  scanModeAllows,
 } from "./consts.js";
 
 io.on("connection", (client) => {
@@ -20,21 +22,62 @@ io.on("connection", (client) => {
 
   let currentPlayer = null;
   let playerLobby = null;
+  let isAuxiliaryPlayerSession = false;
 
   const objectPayload = (value) =>
     value != null && typeof value === "object" ? value : {};
   const acknowledgement = (value) =>
     typeof value === "function" ? value : () => {};
 
-  function attachPlayerToSocket(lobby, player) {
-    if (player.socketId != null && player.socketId !== client.id) {
-      io.to(player.socketId).emit("sessionReplaced");
+  function markPlayerSession(role, lobby, player) {
+    client.data.playerSessionRole = role;
+    client.data.playerSessionLobbyId = lobby.id;
+    client.data.playerSessionPlayerId = player.id;
+  }
+
+  function replaceOtherPlayerSessions(lobby, player) {
+    const socketIds = new Set(
+      io.sockets.adapter.rooms.get(player.id) ?? []
+    );
+    if (player.socketId != null) socketIds.add(player.socketId);
+
+    for (const socketId of socketIds) {
+      if (socketId === client.id) continue;
+      const socket = io.sockets.sockets.get(socketId);
+      if (socket == null) continue;
+
+      socket.data.playerSessionRole = "replaced";
+      socket.leave(lobby.id);
+      socket.leave(player.id);
+      socket.emit("sessionReplaced");
     }
+  }
+
+  function attachPlayerToSocket(lobby, player) {
+    replaceOtherPlayerSessions(lobby, player);
 
     playerLobby = lobby;
     currentPlayer = player;
+    isAuxiliaryPlayerSession = false;
+    markPlayerSession("primary", lobby, player);
 
     currentPlayer.socketId = client.id;
+    currentPlayer.connection = "connected";
+
+    client.join(lobby.id);
+    client.join(player.id);
+  }
+
+  function attachAuxiliaryPlayerToSocket(lobby, player) {
+    playerLobby = lobby;
+    currentPlayer = player;
+    isAuxiliaryPlayerSession = true;
+    markPlayerSession("auxiliary", lobby, player);
+
+    const activePrimary = io.sockets.sockets.get(currentPlayer.socketId);
+    if (activePrimary?.data.playerSessionRole === "replaced" || activePrimary == null) {
+      currentPlayer.socketId = client.id;
+    }
     currentPlayer.connection = "connected";
 
     client.join(lobby.id);
@@ -57,27 +100,74 @@ io.on("connection", (client) => {
     });
   }
 
-  function isStaleSocket() {
-    return currentPlayer != null && currentPlayer.socketId !== client.id;
+  function isStaleSocket({ allowAuxiliary = false } = {}) {
+    return (
+      currentPlayer != null &&
+      (client.data.playerSessionRole === "replaced" ||
+        playerLobby == null ||
+        getLobby(playerLobby.id) !== playerLobby ||
+        playerLobby.players[currentPlayer.color] !== currentPlayer ||
+        (isAuxiliaryPlayerSession
+          ? !allowAuxiliary
+          : currentPlayer.socketId !== client.id))
+    );
   }
 
   function visibleAdminLobbies() {
     if (client.data.isAdmin) return getAdminSnapshot();
-    const hostLobby = getLobby(client.data.hostLobbyId);
+    const hostLobby = authenticatedHostLobby();
     return hostLobby == null ? [] : [hostLobby.serializeAdmin()];
   }
 
-  function canManageLobby(lobbyId) {
-    return client.data.isAdmin || client.data.hostLobbyId === lobbyId;
+  function authenticatedHostLobby() {
+    const lobby = getLobby(client.data.hostLobbyId);
+    const player = lobby?.players?.[client.data.hostColor];
+    const authorized =
+      lobby != null &&
+      player != null &&
+      player.id === client.data.hostPlayerId &&
+      player.name === lobby.creator;
+    return authorized ? lobby : null;
   }
 
-  client.on("createLobby", (payload = {}) => {
-    const { name, hostParticipates, difficulty } = objectPayload(payload);
+  function clearHostAuthorization() {
+    if (client.data.hostLobbyId) {
+      client.leave(getHostAdminRoom(client.data.hostLobbyId));
+    }
+    client.data.hostLobbyId = null;
+    client.data.hostPlayerId = null;
+    client.data.hostColor = null;
+  }
+
+  function canManageLobby(lobbyId) {
+    return client.data.isAdmin || authenticatedHostLobby()?.id === lobbyId;
+  }
+
+  client.on("createLobby", (payload = {}, acknowledge = () => {}) => {
+    const { name, hostParticipates, difficulty, scanMode, secret } = objectPayload(payload);
+    acknowledge = acknowledgement(acknowledge);
+    const rejectCreation = (error) => {
+      client.emit("error", { error });
+      acknowledge({ success: false, message: error });
+    };
+
     const normalizedName = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : name;
     const [nameValid, error] = playerNameValid(normalizedName);
-
     if (!nameValid) {
-      client.emit("error", { error });
+      rejectCreation(error);
+      return;
+    }
+
+    if (!config.adminSecret) {
+      rejectCreation("Создание лобби отключено. Настройте ADMIN_SECRET.");
+      return;
+    }
+    if (typeof secret !== "string" || secret !== config.adminSecret) {
+      rejectCreation("Неверный секрет ведущего.");
+      return;
+    }
+    if (hasActiveLobby()) {
+      rejectCreation("Сначала удалите активное лобби.");
       return;
     }
 
@@ -85,10 +175,12 @@ io.on("connection", (client) => {
       // Old/stale clients that omit the flag keep the previous behaviour.
       hostParticipates: hostParticipates !== false,
       difficulty,
+      scanMode,
     });
 
     attachPlayerToSocket(lobby, player);
     emitJoinedLobby(lobby, player);
+    acknowledge({ success: true, lobbyId: lobby.id });
 
     console.debug(`${player.name} created lobby ${lobby.id}`);
   });
@@ -121,7 +213,7 @@ io.on("connection", (client) => {
   });
 
   client.on("reconnect", (payload = {}) => {
-    const { color, playerId, lobbyId } = objectPayload(payload);
+    const { color, playerId, lobbyId, purpose } = objectPayload(payload);
     const lobby = getLobby(lobbyId);
 
     if (lobby == null) {
@@ -130,6 +222,7 @@ io.on("connection", (client) => {
       return;
     }
 
+    const isScanSession = purpose === "scan";
     const player = lobby.reconnectPlayer(color, playerId, client);
 
     if (player == null) {
@@ -140,10 +233,11 @@ io.on("connection", (client) => {
       return;
     }
 
-    attachPlayerToSocket(lobby, player);
+    if (isScanSession) attachAuxiliaryPlayerToSocket(lobby, player);
+    else attachPlayerToSocket(lobby, player);
     emitReconnected(lobby, player);
 
-    lobby.synchronize();
+    if (!isScanSession) lobby.synchronize();
 
     console.debug(`Client reconnected ${player.name}`);
     console.debug(`Player ${player.name} reconnected successfully`);
@@ -187,7 +281,7 @@ io.on("connection", (client) => {
       acknowledge({ success: false, message: "Активная сессия игрока не найдена. Вернитесь в лобби." });
       return;
     }
-    if (isStaleSocket()) {
+    if (isStaleSocket({ allowAuxiliary: true })) {
       acknowledge({ success: false, message: "Игровая сессия заменена новым подключением." });
       return;
     }
@@ -322,8 +416,19 @@ io.on("connection", (client) => {
       return;
     }
 
-    if (isStaleSocket()) {
+    if (isStaleSocket({ allowAuxiliary: true })) {
       reject("STALE_SESSION", "Игровая сессия заменена новым подключением.");
+      return;
+    }
+
+    if (
+      info.scanMethod != null &&
+      !scanModeAllows(playerLobby.scanMode, info.scanMethod)
+    ) {
+      reject(
+        "SCAN_METHOD_DISABLED",
+        "Этот способ сканирования отключён ведущим для текущего лобби."
+      );
       return;
     }
 
@@ -479,17 +584,6 @@ io.on("connection", (client) => {
           break;
         }
 
-        if (
-          currentPlayer.syncTask?.required === true &&
-          currentPlayer.syncTask.completed !== true
-        ) {
-          reject(
-            "SYNC_REQUIRED",
-            "Сначала выполните обязательную синхронизацию с другим игроком."
-          );
-          break;
-        }
-
         if (currentPlayer.isTaskLocked()) {
           const secondsLeft = Math.max(
             1,
@@ -621,7 +715,7 @@ io.on("connection", (client) => {
         break;
       }
 
-      case "startFirewallFix": {
+      case "scanFirewallTerminal": {
         if (playerLobby.status.state !== "started") {
           reject("INVALID_GAME_STATE", "Защиту можно восстанавливать только во время раунда.");
         } else if (currentPlayer.status !== "alive") {
@@ -630,45 +724,14 @@ io.on("connection", (client) => {
           reject("NO_FIREWALL_BREACH", "Активного взлома защиты нет.");
         } else if (info.number !== 0 && info.number !== 1) {
           reject("INVALID_FIREWALL", "Неизвестный терминал защиты.");
-        } else if (
-          currentPlayer.startFirewallFix(
-            info.number,
-            playerLobby.testMode.enabled
-              ? TEST_MODE_TIMERS.firewallRepairHoldMs
-              : FIREWALL_REPAIR_HOLD_MS
-          )
-        ) {
-          playerLobby.synchronize();
-          accept();
         } else {
-          reject("ACTIVITY_IN_PROGRESS", "Сначала завершите или отмените текущее действие.");
-        }
-        break;
-      }
-
-      case "finishFirewallFix": {
-        const repairSecondsLeft = currentPlayer.firewallRepairSecondsLeft(
-          info.number
-        );
-        if (playerLobby.status.state !== "started") {
-          reject("INVALID_GAME_STATE", "Защиту можно восстанавливать только во время раунда.");
-        } else if (currentPlayer.status !== "alive") {
-          reject("PLAYER_NOT_ALIVE", "Погибшие игроки не могут восстанавливать защиту.");
-        } else if (playerLobby.activeEffects.firewallBreach == null) {
-          reject("NO_FIREWALL_BREACH", "Активного взлома защиты нет.");
-        } else if (info.number !== 0 && info.number !== 1) {
-          reject("INVALID_FIREWALL", "Неизвестный терминал защиты.");
-        } else if (repairSecondsLeft == null) {
-          reject("FIREWALL_FIX_NOT_ACTIVE", "Сначала начните восстановление защиты.");
-        } else if (repairSecondsLeft > 0) {
-          reject(
-            "FIREWALL_REPAIR_IN_PROGRESS",
-            `Оставайтесь у терминала ещё ${repairSecondsLeft} сек.`
+          applyResult(
+            playerLobby.recordFirewallTerminalScan(
+              currentPlayer.color,
+              info.number
+            ),
+            "Не удалось подтвердить терминал защиты."
           );
-        } else if (!currentPlayer.finishFirewallFix(info.number)) {
-          reject("FIREWALL_FIX_NOT_ACTIVE", "Снова отсканируйте терминал защиты.");
-        } else {
-          applyResult(playerLobby.pressFirewallButton(info.number), "Не удалось завершить восстановление защиты.");
         }
         break;
       }
@@ -706,7 +769,31 @@ io.on("connection", (client) => {
       return;
     }
 
-    if (currentPlayer.socketId !== client.id) {
+    const otherPlayerSockets = Array.from(
+      io.sockets.adapter.rooms.get(currentPlayer.id) ?? []
+    )
+      .map((socketId) => io.sockets.sockets.get(socketId))
+      .filter(
+        (socket) =>
+          socket != null &&
+          socket.data.playerSessionRole !== "replaced" &&
+          socket.data.playerSessionLobbyId === playerLobby.id &&
+          socket.data.playerSessionPlayerId === currentPlayer.id
+      );
+    if (otherPlayerSockets.length > 0) {
+      if (
+        currentPlayer.socketId === client.id ||
+        io.sockets.sockets.get(currentPlayer.socketId)?.data
+          .playerSessionRole === "replaced" ||
+        !io.sockets.sockets.has(currentPlayer.socketId)
+      ) {
+        currentPlayer.socketId = otherPlayerSockets[0].id;
+      }
+      currentPlayer.connection = "connected";
+      return;
+    }
+
+    if (!isAuxiliaryPlayerSession && currentPlayer.socketId !== client.id) {
       console.debug(
         `Ignoring stale disconnect for ${currentPlayer.name}: old socket ${client.id}, current socket ${currentPlayer.socketId}`
       );
@@ -812,6 +899,8 @@ io.on("connection", (client) => {
       }
 
       client.data.hostLobbyId = lobby.id;
+      client.data.hostPlayerId = player.id;
+      client.data.hostColor = player.color;
       client.join(getHostAdminRoom(lobby.id));
       acknowledge({
         success: true,
@@ -839,7 +928,8 @@ io.on("connection", (client) => {
 
   client.on("adminRefresh", (acknowledge = () => {}) => {
     acknowledge = acknowledgement(acknowledge);
-    if (!client.data.isAdmin && !client.data.hostLobbyId) {
+    if (!client.data.isAdmin && authenticatedHostLobby() == null) {
+      clearHostAuthorization();
       acknowledge({ success: false, message: "Требуется вход в панель ведущего." });
       return;
     }
@@ -848,11 +938,8 @@ io.on("connection", (client) => {
 
   client.on("adminLogout", () => {
     client.leave("protocol-150-admins");
-    if (client.data.hostLobbyId) {
-      client.leave(getHostAdminRoom(client.data.hostLobbyId));
-    }
     client.data.isAdmin = false;
-    client.data.hostLobbyId = null;
+    clearHostAuthorization();
   });
 
   client.on("adminAction", (payload = {}, acknowledge = () => {}) => {
@@ -890,6 +977,19 @@ io.on("connection", (client) => {
         break;
       case "removeDisconnectedPlayer":
         result = lobby.adminRemoveDisconnectedPlayer(info.color);
+        break;
+      case "transferHost":
+        result = lobby.adminTransferHost(info.color);
+        if (result[0] && !client.data.isAdmin) clearHostAuthorization();
+        break;
+      case "deleteLobby":
+        result = deleteLobby(lobby.id);
+        if (result[0]) {
+          io.to(lobby.id)
+            .to(getHostAdminRoom(lobby.id))
+            .emit("lobbyDeleted", { lobbyId: lobby.id });
+          if (!client.data.isAdmin) clearHostAuthorization();
+        }
         break;
       case "advancePhase":
         result = lobby.adminAdvancePhase();

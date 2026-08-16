@@ -293,6 +293,12 @@
         }
         notice = "Команда выполнена";
         if (updated) setLobbies(updated);
+        if (action === "transferHost" && authMode === "host") {
+          returnToGame();
+          authenticated = false;
+          authMode = null;
+          return;
+        }
         window.setTimeout(() => (notice = ""), 1800);
       }
     );
@@ -814,6 +820,19 @@
                         </button>
                       {/if}
                     {/if}
+                    {#if player.name !== selectedLobby.creator && !player.isSimulated && player.connection === "connected" && ["settingRooms", "inLobby"].includes(selectedLobby.status.state)}
+                      <button
+                        class="transfer-host-button"
+                        on:click={() =>
+                          runAction(
+                            "transferHost",
+                            { color: player.color },
+                            bi(`Передать управление игроку ${player.name}? Старый ведущий сразу потеряет доступ к пульту.`, `Transfer control to ${player.name}? The previous host will immediately lose host-panel access.`)
+                          )}
+                      >
+                        {bi("Назначить ведущим", "Make host")}
+                      </button>
+                    {/if}
                   </div>
                   <span class={`status-chip ${player.isHostOnly ? "host-only" : player.status}`}>
                     {player.isHostOnly ? bi("ВЕДУЩИЙ", "HOST") : playerStatusLabel(player.status)}
@@ -897,6 +916,19 @@
                   </button>
                 </div>
               {/if}
+              <div class="control-group danger-group">
+                <h3>{bi("Лобби", "Lobby")}</h3>
+                <button
+                  on:click={() =>
+                    runAction(
+                      "deleteLobby",
+                      {},
+                      bi("Удалить лобби без возможности восстановления? Все участники будут отключены от игры.", "Delete this lobby permanently? Every participant will be removed from the game.")
+                    )}
+                >
+                  {bi("Удалить лобби", "Delete lobby")}
+                </button>
+              </div>
             </div>
           </section>
 
@@ -1588,6 +1620,11 @@
   .danger-group button {
     border-color: rgba(248, 113, 113, 0.38);
     background: rgba(127, 29, 29, 0.2);
+  }
+
+  .transfer-host-button {
+    border-color: rgba(96, 165, 250, 0.4);
+    background: rgba(30, 64, 175, 0.2);
   }
 
   .test-panel {

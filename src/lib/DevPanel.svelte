@@ -57,13 +57,13 @@
       $lobbyStore != null
         ? (screen = "scanPlayerScreen")
         : alert(bi("Действие недоступно вне лобби", "Action unavailable outside a lobby")) },
-    { ru: "Ремонт защиты 0", en: "Repair firewall 0", action: () =>
+    { ru: "Скан защиты 0", en: "Scan firewall 0", action: () =>
       $lobbyStore != null
-        ? emitGameAction({ action: "startFirewallFix", number: 0})
+        ? emitGameAction({ action: "scanFirewallTerminal", number: 0})
         : alert(bi("Ремонт недоступен вне лобби", "Repair unavailable outside a lobby")) },
-    { ru: "Ремонт защиты 1", en: "Repair firewall 1", action: () =>
+    { ru: "Скан защиты 1", en: "Scan firewall 1", action: () =>
       $lobbyStore != null
-        ? emitGameAction({ action: "startFirewallFix", number: 1 })
+        ? emitGameAction({ action: "scanFirewallTerminal", number: 1 })
         : alert(bi("Ремонт недоступен вне лобби", "Repair unavailable outside a lobby")) },
     { ru: "Завершить победой", en: "End with victory", action: () =>
       $playerStore?.role.name !== "undecided"

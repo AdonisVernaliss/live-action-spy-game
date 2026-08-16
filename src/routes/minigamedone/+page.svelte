@@ -5,10 +5,15 @@
   import { gotoReplace } from "$lib/util";
   import { emitGameAction } from "$lib/websocket";
   import { language, localizeServerMessage, t } from "$lib/i18n";
+  import {
+    taskCompletionRecovery,
+    type TaskCompletionRecovery,
+  } from "$lib/gameActionRecovery";
   import { isTestMinigameActive, returnFromTestMinigame } from "$lib/testMinigame";
   import { onMount } from "svelte";
 
   let error = "";
+  let recovery: TaskCompletionRecovery = "retry";
   let testRun = false;
 
   onMount(() => {
@@ -100,12 +105,19 @@
 
     if (!result.success) {
       error = result.message;
+      recovery = taskCompletionRecovery(result.code);
       return;
     }
 
     localStorage.removeItem("currentTaskNumber");
     localStorage.removeItem("currentTaskTag");
 
+    gotoReplace("/game");
+  }
+
+  function returnToTasks() {
+    localStorage.removeItem("currentTaskNumber");
+    localStorage.removeItem("currentTaskTag");
     gotoReplace("/game");
   }
 
@@ -149,22 +161,29 @@
         {$t("done.returnTestPanel")}
       </MainButton>
     {:else}
-      <MainButton on:click={() => confirmTaskCompletion()}>
-        {$t("done.confirm")}
-      </MainButton>
+      {#if recovery === "return"}
+        <p class="recovery-text">{$t("done.returnHint")}</p>
+        <MainButton on:click={returnToTasks}>
+          {$t("done.returnGame")}
+        </MainButton>
+      {:else}
+        <MainButton on:click={() => confirmTaskCompletion()}>
+          {$t("done.confirm")}
+        </MainButton>
 
-      <div class="scan-box">
-        <p class="scan-title">{$t("done.nfc")}</p>
-        <p class="scan-text">
-          {$t("done.nfcText")}
-        </p>
+        <div class="scan-box">
+          <p class="scan-title">{$t("done.nfc")}</p>
+          <p class="scan-text">
+            {$t("done.nfcText")}
+          </p>
 
-        <ScanButton
-          on:scanned={({ detail }) => {
-            completeTaskFromScan(detail.result);
-          }}
-        />
-      </div>
+          <ScanButton
+            on:scanned={({ detail }) => {
+              completeTaskFromScan(detail.result);
+            }}
+          />
+        </div>
+      {/if}
     {/if}
   </section>
 </main>
@@ -230,6 +249,13 @@
     color: rgba(254, 226, 226, 0.95);
     font-size: 13px;
     line-height: 1.4;
+  }
+
+  .recovery-text {
+    margin: 0 0 14px;
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 13px;
+    line-height: 1.45;
   }
 
   .scan-box {

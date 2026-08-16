@@ -3,6 +3,7 @@ import type { NFC_ACTIVITIES } from "./consts";
 export type Lobby = {
   id: string;
   difficulty: "easy" | "normal" | "hard";
+  scanMode: ScanMode;
   players: { [K in Color]: Player };
   creator: string;
   status:
@@ -61,6 +62,8 @@ export type Lobby = {
     paused: boolean;
   };
 };
+
+export type ScanMode = "qr" | "nfc" | "hybrid";
 
 export type TaskStationView = {
   key: string;
@@ -155,9 +158,9 @@ export type NfcActivities = {
 export type ActiveEffects = {
   hacked: { affectedPlayers: Color[]; countDown: number } | null;
   firewallBreach: {
-    buttonsPressed: {
-      firewallbutton1: boolean;
-      firewallbutton2: boolean;
+    terminalScans: {
+      firewallbutton1: { playerColor: Color; scannedAt: number } | null;
+      firewallbutton2: { playerColor: Color; scannedAt: number } | null;
     };
     countDown: number;
   } | null;
@@ -191,7 +194,7 @@ export type Task = {
 };
 
 // Game actions taken by players that the frontend needs to communicate to the backend
-export type GameAction =
+export type GameAction = (
   | {
     action: "callMeeting";
   }
@@ -229,10 +232,7 @@ export type GameAction =
     taskNumber: number;
     taskTag?: string;
   }
-  | {
-    action: "startFirewallFix";
-    number: number;
-  }
+  | { action: "scanFirewallTerminal"; number: number }
   | {
     action: "taskCompleted";
     taskNumber: number;
@@ -241,10 +241,6 @@ export type GameAction =
   | {
     action: "toggleAgentTask";
     taskNumber: number;
-  }
-  | {
-    action: "finishFirewallFix";
-    number: number;
   }
   // Player ready in lobby
   | { action: "playerReady" }
@@ -263,7 +259,8 @@ export type GameAction =
   }
   | {
     action: "virusScanCompleted";
-  };
+  }
+) & { scanMethod?: "qr" | "nfc" };
 
 export type GameActionResult =
   | {

@@ -12,39 +12,56 @@
  * @property {number} minimumQuality
  */
 
+/** @type {Readonly<WiretapProfile>} */
+const COMMON_WIRETAP_PROFILE = Object.freeze({
+  tolerance: 4,
+  driftEveryTicks: 0,
+  driftStep: 0,
+  jamPeriodTicks: 0,
+  jamDurationTicks: 0,
+  revealPeriodTicks: 1,
+  revealDurationTicks: 1,
+  minimumQuality: 94,
+});
+
+// Physical points identify checkpoints only. Their mechanics are intentionally
+// identical; the selected game difficulty supplies every gameplay difference.
 /** @type {Readonly<Record<WiretapStation, Readonly<WiretapProfile>>>} */
 export const WIRETAP_PROFILES = Object.freeze({
-  1: Object.freeze({
-    tolerance: 4,
-    driftEveryTicks: 0,
-    driftStep: 0,
-    jamPeriodTicks: 0,
-    jamDurationTicks: 0,
-    revealPeriodTicks: 26,
-    revealDurationTicks: 6,
-    minimumQuality: 94,
-  }),
-  2: Object.freeze({
-    tolerance: 3.5,
-    driftEveryTicks: 7,
-    driftStep: 1.5,
-    jamPeriodTicks: 0,
-    jamDurationTicks: 0,
-    revealPeriodTicks: 28,
-    revealDurationTicks: 5,
-    minimumQuality: 95,
-  }),
-  3: Object.freeze({
-    tolerance: 3,
-    driftEveryTicks: 5,
-    driftStep: 2,
-    jamPeriodTicks: 48,
-    jamDurationTicks: 11,
-    revealPeriodTicks: 30,
-    revealDurationTicks: 4,
-    minimumQuality: 96,
-  }),
+  1: COMMON_WIRETAP_PROFILE,
+  2: COMMON_WIRETAP_PROFILE,
+  3: COMMON_WIRETAP_PROFILE,
 });
+
+/**
+ * @param {WiretapStation} station
+ * @param {Partial<WiretapProfile>} tuning
+ * @returns {WiretapProfile}
+ */
+function wiretapProfile(station, tuning = {}) {
+  const base = WIRETAP_PROFILES[station] || COMMON_WIRETAP_PROFILE;
+  return {
+    ...base,
+    driftEveryTicks: Number.isFinite(tuning.driftEveryTicks)
+      ? Number(tuning.driftEveryTicks)
+      : base.driftEveryTicks,
+    driftStep: Number.isFinite(tuning.driftStep)
+      ? Number(tuning.driftStep)
+      : base.driftStep,
+    jamPeriodTicks: Number.isFinite(tuning.jamPeriodTicks)
+      ? Number(tuning.jamPeriodTicks)
+      : base.jamPeriodTicks,
+    jamDurationTicks: Number.isFinite(tuning.jamDurationTicks)
+      ? Number(tuning.jamDurationTicks)
+      : base.jamDurationTicks,
+    revealPeriodTicks: Number.isFinite(tuning.revealPeriodTicks)
+      ? Number(tuning.revealPeriodTicks)
+      : base.revealPeriodTicks,
+    revealDurationTicks: Number.isFinite(tuning.revealDurationTicks)
+      ? Number(tuning.revealDurationTicks)
+      : base.revealDurationTicks,
+  };
+}
 
 /**
  * @param {unknown} tag
@@ -85,9 +102,10 @@ export function wiretapSignalQuality(controls, target) {
 /**
  * @param {WiretapStation} station
  * @param {number} tick
+ * @param {Partial<WiretapProfile>} [tuning]
  */
-export function isWiretapJammed(station, tick) {
-  const profile = WIRETAP_PROFILES[station] || WIRETAP_PROFILES[1];
+export function isWiretapJammed(station, tick, tuning = {}) {
+  const profile = wiretapProfile(station, tuning);
   if (profile.jamPeriodTicks === 0) return false;
   return tick % profile.jamPeriodTicks < profile.jamDurationTicks;
 }
@@ -95,9 +113,10 @@ export function isWiretapJammed(station, tick) {
 /**
  * @param {WiretapStation} station
  * @param {number} tick
+ * @param {Partial<WiretapProfile>} [tuning]
  */
-export function isWiretapTargetVisible(station, tick) {
-  const profile = WIRETAP_PROFILES[station] || WIRETAP_PROFILES[1];
+export function isWiretapTargetVisible(station, tick, tuning = {}) {
+  const profile = wiretapProfile(station, tuning);
   return tick % profile.revealPeriodTicks < profile.revealDurationTicks;
 }
 
@@ -106,7 +125,7 @@ export function isWiretapTargetVisible(station, tick) {
  * @param {WiretapCoordinates} target
  * @param {WiretapStation} station
  * @param {boolean} [jammed]
- * @param {{toleranceBonus?: number, minimumQualityAdjustment?: number}} [tuning]
+ * @param {Partial<WiretapProfile> & {toleranceBonus?: number, minimumQualityAdjustment?: number}} [tuning]
  */
 export function isWiretapLocked(
   controls,
@@ -116,7 +135,7 @@ export function isWiretapLocked(
   tuning = {}
 ) {
   if (jammed) return false;
-  const profile = WIRETAP_PROFILES[station] || WIRETAP_PROFILES[1];
+  const profile = wiretapProfile(station, tuning);
   const tolerance = Math.max(1, profile.tolerance + (tuning.toleranceBonus || 0));
   const minimumQuality = Math.max(
     1,
@@ -133,9 +152,10 @@ export function isWiretapLocked(
 /**
  * @param {WiretapStation} station
  * @param {number} tick
+ * @param {Partial<WiretapProfile>} [tuning]
  */
-export function shouldDriftWiretapTarget(station, tick) {
-  const profile = WIRETAP_PROFILES[station] || WIRETAP_PROFILES[1];
+export function shouldDriftWiretapTarget(station, tick, tuning = {}) {
+  const profile = wiretapProfile(station, tuning);
   return (
     profile.driftEveryTicks > 0 &&
     tick > 0 &&
@@ -147,10 +167,16 @@ export function shouldDriftWiretapTarget(station, tick) {
  * @param {WiretapCoordinates} target
  * @param {WiretapStation} station
  * @param {() => number} [random]
+ * @param {Partial<WiretapProfile>} [tuning]
  * @returns {WiretapCoordinates}
  */
-export function driftWiretapTarget(target, station, random = Math.random) {
-  const profile = WIRETAP_PROFILES[station] || WIRETAP_PROFILES[1];
+export function driftWiretapTarget(
+  target,
+  station,
+  random = Math.random,
+  tuning = {}
+) {
+  const profile = wiretapProfile(station, tuning);
   if (profile.driftStep === 0) return [...target];
 
   return /** @type {WiretapCoordinates} */ (target.map((value) => {

@@ -197,6 +197,57 @@ test("agent abilities stay hidden and every sabotage is an actual button", () =>
   }
 });
 
+test("scan controls expose the configured QR NFC modes without opening a new tab", () => {
+  const startPage = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "+page.svelte"),
+    "utf8"
+  );
+  const gamePage = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "game", "+page.svelte"),
+    "utf8"
+  );
+  const scanButton = fs.readFileSync(
+    path.join(projectRoot, "src", "lib", "ScanButton.svelte"),
+    "utf8"
+  );
+  const cameraScanner = fs.readFileSync(
+    path.join(projectRoot, "src", "lib", "QrCameraScanner.svelte"),
+    "utf8"
+  );
+  const venuePreflight = fs.readFileSync(
+    path.join(projectRoot, "src", "lib", "VenuePreflight.svelte"),
+    "utf8"
+  );
+
+  assert.match(startPage, /scanMode/);
+  assert.match(startPage, /\["qr", "nfc", "hybrid"\]/);
+  assert.match(startPage, /start\.scanMode\.\$\{mode\}/);
+  assert.match(gamePage, /mode=\{\$lobbyStore\.scanMode\}/);
+  assert.match(scanButton, /QrCameraScanner/);
+  assert.match(scanButton, /dispatchScan\(event\.detail\.result,\s*"qr"\)/);
+  assert.match(scanButton, /dispatchScan\(result,\s*"nfc"\)/);
+  assert.doesNotMatch(scanButton, /window\.open|target=["']_blank/);
+  assert.match(cameraScanner, /QrScanner/);
+  assert.match(cameraScanner, /\.destroy\(\)/);
+  assert.match(venuePreflight, /lobby\?\.scanMode/);
+  assert.match(venuePreflight, /preflightMethods\.every/);
+});
+
+test("the shared player scan screen never reveals the covert elimination gesture", () => {
+  const scanPage = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "scan", "+page.svelte"),
+    "utf8"
+  );
+  const rolePage = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "role", "+page.svelte"),
+    "utf8"
+  );
+
+  assert.doesNotMatch(scanPage, /agent-hold-hint/);
+  assert.doesNotMatch(scanPage, /Удерживайте для устранения|Hold to eliminate/);
+  assert.match(rolePage, /role\.impostorScan/);
+});
+
 test("floating language control stays translucent without increasing game height", () => {
   const notification = fs.readFileSync(
     path.join(projectRoot, "src", "lib", "NotificationBar.svelte"),
@@ -222,7 +273,7 @@ test("floating language control stays translucent without increasing game height
   assert.match(game, /var\(--notification-height\)/);
 });
 
-test("game tasks use aligned numbering and the scanner has no empty result line", () => {
+test("game tasks use aligned numbering and the scanner has no hidden hold gesture", () => {
   const game = fs.readFileSync(
     path.join(projectRoot, "src", "routes", "game", "+page.svelte"),
     "utf8"
@@ -238,9 +289,9 @@ test("game tasks use aligned numbering and the scanner has no empty result line"
   assert.doesNotMatch(game, /list-disc list-inside/);
   assert.doesNotMatch(scanner, /<br\s*\/>\s*\{msg\}/);
   assert.match(scanner, /\{#if msg\}/);
-  assert.match(scanner, /HOLD_TO_SCAN_MS/);
-  assert.match(scanner, /on:pointerdown=\{beginHold\}/);
-  assert.match(scanner, /on:pointerup=\{finishHold\}/);
+  assert.doesNotMatch(scanner, /HOLD_TO_SCAN_MS/);
+  assert.doesNotMatch(scanner, /on:pointerdown=\{beginHold\}/);
+  assert.doesNotMatch(scanner, /on:pointerup=\{finishHold\}/);
   assert.match(game, /action: "toggleAgentTask"/);
 });
 
@@ -255,9 +306,13 @@ test("player interaction hold is neutral for every role", () => {
   assert.match(scan, /class:interaction-holding=\{interactionHolding\}/);
   assert.match(scan, /action: "beginSilentEliminationHold"/);
   assert.match(scan, /action: "silentKillPlayer"/);
+  assert.match(scan, /scanMethod: effectiveScanMethod/);
+  assert.match(scan, /scanModeAllows\(\$lobbyStore\.scanMode, effectiveScanMethod\)/);
   assert.match(scan, /setPointerCapture\(event\.pointerId\)/);
   assert.match(scan, /on:lostpointercapture=\{abortInteractionHold\}/);
   assert.doesNotMatch(scan, /on:pointerleave=\{abortInteractionHold\}/);
+  assert.doesNotMatch(scan, /удерживайте кнопку до срабатывания устранения/i);
+  assert.match(scan, /SILENT_KILL_CLIENT_HOLD_MS/);
 });
 
 test("an invitation restores the matching saved session and keeps a clean URL", () => {
@@ -275,6 +330,18 @@ test("an invitation restores the matching saved session and keeps a clean URL", 
   assert.match(join, /socket\.emit\("reconnect", gameInfo\)/);
   assert.match(lobby, /\/join\?code=\$\{\$lobbyStore\.id\}/);
   assert.doesNotMatch(lobby, /creator=\$\{encodeURIComponent/);
+});
+
+test("loading a saved venue template always gives visible feedback", () => {
+  const setup = fs.readFileSync(
+    path.join(projectRoot, "src", "routes", "setuprooms", "+page.svelte"),
+    "utf8"
+  );
+
+  assert.match(setup, /templateNotice = \$t\("setup\.templateLoaded"/);
+  assert.match(setup, /error = \$t\("setup\.error\.templateMissing"\)/);
+  assert.match(setup, /role="status"/);
+  assert.match(setup, /aria-live="polite"/);
 });
 
 test("minigame onboarding explains advanced mechanics without splitting long titles", () => {
