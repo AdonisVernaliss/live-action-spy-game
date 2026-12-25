@@ -320,8 +320,8 @@ See the [media guide](./docs/media/README.md) for the asset list, capture rules,
 ### Install
 
 ```bash
-npm install
-npm install --prefix server
+npm ci
+npm ci --prefix server
 cp .env.example .env
 ```
 
