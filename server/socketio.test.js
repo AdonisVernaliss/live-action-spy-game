@@ -9,6 +9,7 @@ import {
   NFC_ACTIVITIES,
   SILENT_KILL_HOLD_MS,
   TEST_MODE_TIMERS,
+  WIRETAP_CHECKPOINTS,
 } from "./consts.js";
 
 const port = 32000 + (process.pid % 1000);
@@ -1119,10 +1120,14 @@ test("a dedicated host can run a complete five-player operation", async () => {
     true
   );
 
-  const completeTask = async (socket, task) => {
-    const tags = task.number === 1
-      ? ["wiretap1", "wiretap2", "wiretap3"]
-      : [undefined];
+  const completeFirstTask = async (socket, player) => {
+    const task = player.tasks[0];
+    let tags = [undefined];
+    if (task.name === "wiretap") {
+      tags = player.role.name === "impostor"
+        ? [WIRETAP_CHECKPOINTS[0]]
+        : WIRETAP_CHECKPOINTS;
+    }
     for (const taskTag of tags) {
       const details = {
         taskNumber: task.number,
@@ -1150,13 +1155,14 @@ test("a dedicated host can run a complete five-player operation", async () => {
   };
 
   const progressBeforeTask = lobby.taskProgression.real;
-  await completeTask(synchronizedSocket, synchronizedOperative.tasks[0]);
+  await completeFirstTask(synchronizedSocket, synchronizedOperative);
   lobby = await currentLobby();
   assert.ok(lobby.taskProgression.real > progressBeforeTask);
 
   const progressBeforeFakeTask = lobby.taskProgression.real;
-  await completeTask(agentSocket, agent.tasks[0]);
+  await completeFirstTask(agentSocket, agent);
   lobby = await currentLobby();
+  assert.equal(lobby.players[agent.color].tasks[0].status, "completed");
   assert.equal(lobby.taskProgression.real, progressBeforeFakeTask);
 
   assert.equal(
